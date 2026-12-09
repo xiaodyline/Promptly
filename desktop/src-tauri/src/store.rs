@@ -290,4 +290,39 @@ mod tests {
         store.update_history(old, "不应写入").unwrap();
         assert_eq!(store.list_history().unwrap()[0].result, "新结果");
     }
+
+    #[test]
+    fn disabled_history_remains_disabled_after_reopening_database() {
+        let path = std::env::temp_dir().join(format!(
+            "promptly-history-test-{}.sqlite3",
+            std::process::id()
+        ));
+        struct RemoveFile(std::path::PathBuf);
+        impl Drop for RemoveFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = RemoveFile(path.clone());
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(!store.settings().unwrap().history_enabled);
+            store.save_user_settings("test-model", true).unwrap();
+            store
+                .save_history("已保存原文", "结果", "polish", "test-model")
+                .unwrap();
+            store.save_user_settings("test-model", false).unwrap();
+            assert!(
+                store
+                    .save_history("不应保存", "结果", "polish", "test-model")
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let reopened = Store::open(&path).unwrap();
+        assert!(!reopened.settings().unwrap().history_enabled);
+        let history = reopened.list_history().unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].original, "已保存原文");
+    }
 }
