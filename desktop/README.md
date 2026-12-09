@@ -43,4 +43,6 @@ Windows 集成测试通过独立登录会话创建新窗口站，并验证其与
 
 Codex 探针、快捷键、浮窗、托盘和凭据的当前观察与未验证范围见 [Windows 桌面能力验证记录](evaluation/windows-runtime.md)。
 
+可运行 `./scripts/test-private-desktop-hotkey.ps1`，在不切换的测试桌面短暂验证 Windows 原生快捷键注册、冲突与释放；它不会发送按键或访问剪贴板，也不等同于实际 Tauri 应用的端到端测试。
+
 设置和历史由系统应用数据目录下的 SQLite 数据库存放；API Key 由 Windows 凭据管理器单独存放。当前尚未验证安装程序升级或卸载时的数据保留行为；如需删除，可在应用内删除历史和 Key。数据库删除不等于安全擦除。
