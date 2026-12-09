@@ -74,14 +74,22 @@ describe('优化工作区', () => {
     fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '需求' } });
     fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
     await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('第一版'));
+    expect(screen.getByText('来源：手动输入')).toBeTruthy();
+    expect(screen.getByText('由润色模式生成')).toBeTruthy();
     await waitFor(() => expect(screen.getByRole('button', { name: /重新生成/ }).hasAttribute('disabled')).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: /重新生成/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: '取消' })).toBeTruthy());
     fireEvent.change(screen.getByLabelText('优化结果'), { target: { value: '我的编辑' } });
+    fireEvent.click(screen.getByRole('button', { name: '简洁' }));
+    expect(screen.getByText('由润色模式生成')).toBeTruthy();
     next.resolve(result('迟到的新结果'));
     await waitFor(() => expect(screen.getByRole('button', { name: '使用新结果' })).toBeTruthy());
     expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('我的编辑');
     expect(calls.invoke.mock.calls.filter(([command]) => command === 'auto_copy')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '使用新结果' }));
+    expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('迟到的新结果');
+    expect(screen.getByText('由润色模式生成')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '简洁' }).className).toContain('selected');
   });
 
   it('取消后迟到响应不会覆盖结果或触发复制', async () => {
