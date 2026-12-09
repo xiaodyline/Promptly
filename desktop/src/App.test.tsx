@@ -83,6 +83,31 @@ describe('优化工作区', () => {
     expect(calls.invoke.mock.calls.some(([command]) => command === 'auto_copy')).toBe(false);
   });
 
+  it('取消后重新生成使用相同原文和新模式，旧响应不覆盖新结果', async () => {
+    const old = deferred<ReturnType<typeof result>>();
+    let ticket = 0;
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string, args: { ticket?: number } | undefined) => {
+      if (command === 'begin_operation') return Promise.resolve({ ticket: ++ticket, clipboard_marker: null });
+      if (command === 'optimize') return args?.ticket === 1 ? old.promise : Promise.resolve(result('新模式的结果'));
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '不会重新读取的原文' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect(calls.invoke.mock.calls.some(([command]) => command === 'optimize')).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /开始优化/ }).hasAttribute('disabled')).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: '简洁' }));
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('新模式的结果'));
+    await act(async () => { old.resolve(result('过期结果')); });
+    const requests = calls.invoke.mock.calls.filter(([command]) => command === 'optimize');
+    expect(requests[1][1]).toMatchObject({ original: '不会重新读取的原文', mode: 'concise' });
+    expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('新模式的结果');
+    expect(calls.invoke.mock.calls.filter(([command]) => command === 'auto_copy')).toHaveLength(1);
+  });
+
   it('打开历史记录后，旧请求不能覆盖记录或触发自动复制', async () => {
     const pending = deferred<ReturnType<typeof result>>();
     const cancel = deferred<void>();
@@ -191,6 +216,38 @@ describe('优化工作区', () => {
     expect(calls.invoke.mock.calls.filter(([command]) => command === 'begin_operation')).toHaveLength(1);
   });
 
+  it('再次触发快捷键后，旧请求的迟到结果不会覆盖或复制', async () => {
+    let receive: (() => Promise<void>) | undefined;
+    let polls = 0;
+    const old = deferred<ReturnType<typeof result>>();
+    calls.listen.mockImplementation((event: string, handler: () => Promise<void>) => {
+      if (event === 'promptly-capture') receive = handler;
+      return Promise.resolve(() => {});
+    });
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string, args: { ticket?: number; captureTicket?: number } | undefined) => {
+      if (command === 'take_capture') {
+        polls++;
+        return Promise.resolve(polls === 1 ? null : { text: polls === 2 ? '旧原文' : '新原文', source: '剪贴板', clipboard_marker: null, ticket: polls - 1 });
+      }
+      if (command === 'begin_operation') return Promise.resolve({ ticket: args?.captureTicket, clipboard_marker: null });
+      if (command === 'optimize') return args?.ticket === 1 ? old.promise : Promise.resolve(result('新结果'));
+      return fallback(command);
+    });
+    render(<App />);
+    await waitFor(() => expect(polls).toBe(1));
+    await act(async () => { await receive!(); });
+    await waitFor(() => expect(calls.invoke.mock.calls.some(([command, args]) => command === 'optimize' && args?.ticket === 1)).toBe(true));
+    await act(async () => { await receive!(); });
+    await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('新结果'));
+    await act(async () => { old.resolve(result('过期结果')); });
+    expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).value).toBe('新原文');
+    expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('新结果');
+    const copies = calls.invoke.mock.calls.filter(([command]) => command === 'auto_copy');
+    expect(copies).toHaveLength(1);
+    expect(copies[0][1]?.text).toBe('新结果');
+  });
+
   it('失效的快捷键票据不会替换工作区原文', async () => {
     let receive: (() => Promise<void>) | undefined;
     let polls = 0;
@@ -269,7 +326,7 @@ describe('优化工作区', () => {
       if (command === 'get_settings') return Promise.resolve(initial);
       if (command === 'take_capture') return Promise.resolve(null);
       if (command === 'begin_operation') return Promise.resolve({ ticket: 1, clipboard_marker: marker });
-      if (command === 'optimize') return Promise.resolve(result('生成正文'));
+      if (command === 'optimize') return Promise.resolve({ ...result('生成正文'), questions: ['需要确认的内容'] });
       if (command === 'auto_copy') return Promise.resolve('copied');
       return Promise.resolve();
     });
@@ -278,6 +335,7 @@ describe('优化工作区', () => {
     fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: '已复制' })).toBeTruthy());
     expect(calls.invoke.mock.calls.some(([command, args]) => command === 'auto_copy' && args?.text === '生成正文')).toBe(true);
+    expect(screen.getByText('需要确认的内容')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('优化结果'), { target: { value: '修改后的正文' } });
     expect(screen.getByRole('button', { name: '复制' })).toBeTruthy();
   });

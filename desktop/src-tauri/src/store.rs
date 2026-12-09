@@ -293,10 +293,19 @@ mod tests {
 
     #[test]
     fn disabled_history_remains_disabled_after_reopening_database() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "promptly-history-test-{}.sqlite3",
+            "promptly-history-test-{}-{unique}.sqlite3",
             std::process::id()
         ));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
         struct RemoveFile(std::path::PathBuf);
         impl Drop for RemoveFile {
             fn drop(&mut self) {

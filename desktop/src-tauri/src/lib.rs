@@ -124,6 +124,48 @@ mod request_tests {
         assert!(requests.take().unwrap().is_none());
         assert!(!requests.revision.is_current(ticket).unwrap());
     }
+
+    #[test]
+    fn canceled_ticket_cannot_save_history_or_trigger_copy() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "promptly-canceled-request-test-{}-{unique}.sqlite3",
+            std::process::id()
+        ));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        struct RemoveFile(std::path::PathBuf);
+        impl Drop for RemoveFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = RemoveFile(path.clone());
+        let store = Store::open(&path).unwrap();
+        store.save_user_settings("test-model", true).unwrap();
+        let requests = RequestCoordinator::default();
+        let (old_ticket, _) = requests.advance().unwrap();
+        requests.advance().unwrap();
+        let copies = AtomicUsize::new(0);
+        let outcome = requests
+            .revision
+            .if_current(old_ticket, || {
+                store.save_history("旧原文", "旧结果", "polish", "test-model")?;
+                copies.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
+        assert!(outcome.is_none());
+        assert!(store.list_history().unwrap().is_empty());
+        assert_eq!(copies.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[derive(Serialize)]
