@@ -13,7 +13,7 @@ use std::sync::{
 };
 use store::{HistoryItem, Settings, Store};
 use tauri::{Emitter, Manager, State};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 // 主窗口仅允许应用自身页面；开发构建额外允许配置的 Vite 地址。
 fn allowed_navigation(url: &tauri::Url, development: bool) -> bool {
@@ -42,6 +42,11 @@ struct AppState {
     requests: RequestCoordinator,
     shortcut_error: Mutex<Option<String>>,
     shortcut_update: Mutex<()>,
+}
+
+// 系统事件只接受当前持久化的快捷键；解析后比较可兼容等价的大小写和顺序。
+fn shortcut_is_active(configured: &str, received: &Shortcut) -> bool {
+    configured.parse::<Shortcut>().ok().as_ref() == Some(received)
 }
 
 #[derive(Serialize)]
@@ -182,6 +187,79 @@ mod request_tests {
         assert!(outcome.is_none());
         assert!(store.list_history().unwrap().is_empty());
         assert_eq!(copies.load(Ordering::SeqCst), 0);
+    }
+
+    #[derive(Default)]
+    struct FakeShortcuts {
+        registered: Mutex<std::collections::HashSet<String>>,
+        fail_register: Mutex<Option<String>>,
+        fail_unregister: Mutex<Option<String>>,
+    }
+
+    impl ShortcutRegistry for FakeShortcuts {
+        fn is_registered(&self, shortcut: &str) -> bool {
+            self.registered.lock().unwrap().contains(shortcut)
+        }
+        fn register(&self, shortcut: &str) -> Result<(), ()> {
+            if self.fail_register.lock().unwrap().as_deref() == Some(shortcut) {
+                return Err(());
+            }
+            self.registered.lock().unwrap().insert(shortcut.into());
+            Ok(())
+        }
+        fn unregister(&self, shortcut: &str) -> Result<(), ()> {
+            if self.fail_unregister.lock().unwrap().as_deref() == Some(shortcut) {
+                return Err(());
+            }
+            self.registered.lock().unwrap().remove(shortcut);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn shortcut_changes_preserve_configuration_on_failures() {
+        let state = AppState {
+            store: Store::open(std::path::Path::new(":memory:")).unwrap(),
+            credentials: Arc::new(credentials::WindowsCredentials),
+            requests: RequestCoordinator::default(),
+            shortcut_error: Mutex::new(None),
+            shortcut_update: Mutex::new(()),
+        };
+        let registry = FakeShortcuts::default();
+        let old = state.store.settings().unwrap().shortcut;
+        registry.register(&old).unwrap();
+        let next = "Ctrl+Alt+Shift+Q";
+        *registry.fail_register.lock().unwrap() = Some(next.into());
+        assert!(update_shortcut(&registry, &state, next).is_err());
+        assert!(registry.is_registered(&old));
+        assert_eq!(state.store.settings().unwrap().shortcut, old);
+        *registry.fail_register.lock().unwrap() = None;
+        *registry.fail_unregister.lock().unwrap() = Some(old.clone());
+        assert!(update_shortcut(&registry, &state, next).is_err());
+        assert!(registry.is_registered(&old));
+        assert!(!registry.is_registered(next));
+        assert_eq!(state.store.settings().unwrap().shortcut, old);
+        *registry.fail_unregister.lock().unwrap() = None;
+        update_shortcut(&registry, &state, next).unwrap();
+        assert!(!registry.is_registered(&old));
+        assert!(registry.is_registered(next));
+        assert_eq!(state.store.settings().unwrap().shortcut, next);
+        // 注入数据库写失败，验证新快捷键撤销、旧快捷键恢复。
+        state.store.0.lock().unwrap().execute_batch("CREATE TRIGGER reject_shortcut BEFORE UPDATE ON settings WHEN NEW.name = 'shortcut' BEGIN SELECT RAISE(FAIL, 'test'); END;").unwrap();
+        assert!(update_shortcut(&registry, &state, &old).is_err());
+        assert!(!registry.is_registered(&old));
+        assert!(registry.is_registered(next));
+        assert_eq!(state.store.settings().unwrap().shortcut, next);
+        // 回滚时若新键也无法注销，必须提示；事件筛选仍只允许旧配置。
+        *registry.fail_unregister.lock().unwrap() = Some(old.clone());
+        let error = update_shortcut(&registry, &state, &old).unwrap_err();
+        assert!(error.contains("释放失败"));
+        assert!(registry.is_registered(&old));
+        assert!(registry.is_registered(next));
+        assert_eq!(state.store.settings().unwrap().shortcut, next);
+        let received = old.parse::<Shortcut>().unwrap();
+        assert!(!shortcut_is_active(next, &received));
+        assert!(shortcut_is_active(&old, &received));
     }
 }
 
@@ -583,6 +661,33 @@ fn save_shortcut(
     state: State<'_, AppState>,
     shortcut: String,
 ) -> Result<Settings, String> {
+    update_shortcut(&app, &state, &shortcut)
+}
+
+// 包装系统注册操作，便于在不注册用户全局快捷键的情况下测试回滚。
+trait ShortcutRegistry {
+    fn is_registered(&self, shortcut: &str) -> bool;
+    fn register(&self, shortcut: &str) -> Result<(), ()>;
+    fn unregister(&self, shortcut: &str) -> Result<(), ()>;
+}
+
+impl ShortcutRegistry for tauri::AppHandle {
+    fn is_registered(&self, shortcut: &str) -> bool {
+        self.global_shortcut().is_registered(shortcut)
+    }
+    fn register(&self, shortcut: &str) -> Result<(), ()> {
+        self.global_shortcut().register(shortcut).map_err(|_| ())
+    }
+    fn unregister(&self, shortcut: &str) -> Result<(), ()> {
+        self.global_shortcut().unregister(shortcut).map_err(|_| ())
+    }
+}
+
+fn update_shortcut(
+    registry: &impl ShortcutRegistry,
+    state: &AppState,
+    shortcut: &str,
+) -> Result<Settings, String> {
     let _guard = state
         .shortcut_update
         .lock()
@@ -593,8 +698,8 @@ fn save_shortcut(
         return Err("请输入快捷键".into());
     }
     if next == settings.shortcut {
-        if !app.global_shortcut().is_registered(next) {
-            app.global_shortcut()
+        if !registry.is_registered(next) {
+            registry
                 .register(next)
                 .map_err(|_| "快捷键无效或已被其他应用占用")?;
             if let Ok(mut status) = state.shortcut_error.lock() {
@@ -603,30 +708,41 @@ fn save_shortcut(
         }
         return Ok(settings);
     }
-    app.global_shortcut()
+    registry
         .register(next)
         .map_err(|_| "快捷键无效或已被其他应用占用")?;
-    let had_old = app
-        .global_shortcut()
-        .is_registered(settings.shortcut.as_str());
-    if had_old
-        && app
-            .global_shortcut()
-            .unregister(settings.shortcut.as_str())
-            .is_err()
-    {
-        let _ = app.global_shortcut().unregister(next);
+    let had_old = registry.is_registered(settings.shortcut.as_str());
+    if had_old && registry.unregister(settings.shortcut.as_str()).is_err() {
+        if registry.unregister(next).is_err() {
+            if let Ok(mut status) = state.shortcut_error.lock() {
+                *status = Some("快捷键释放失败，请退出并重启应用".into());
+            }
+            return Err("原快捷键仍可用，但新快捷键释放失败，请退出并重启应用".into());
+        }
         return Err("无法替换原快捷键，已保留原设置".into());
     }
     let old = settings.shortcut.clone();
     settings.shortcut = next.to_string();
     if let Err(error) = state.store.save_shortcut(&settings.shortcut) {
-        let _ = app.global_shortcut().unregister(next);
-        if had_old && app.global_shortcut().register(old.as_str()).is_err() {
+        let new_released = registry.unregister(next).is_ok();
+        let old_restored = !had_old || registry.register(old.as_str()).is_ok();
+        if !old_restored && !new_released {
+            if let Ok(mut status) = state.shortcut_error.lock() {
+                *status = Some("快捷键恢复和释放失败，请退出并重启应用".into());
+            }
+            return Err("设置保存失败，原快捷键恢复及新快捷键释放均失败，请退出并重启应用".into());
+        }
+        if !old_restored {
             if let Ok(mut status) = state.shortcut_error.lock() {
                 *status = Some("快捷键恢复失败，请重新设置".into());
             }
             return Err("设置保存失败，原快捷键恢复失败，请重新设置".into());
+        }
+        if !new_released {
+            if let Ok(mut status) = state.shortcut_error.lock() {
+                *status = Some("快捷键释放失败，请退出并重启应用".into());
+            }
+            return Err("设置保存失败，新快捷键释放失败，请退出并重启应用".into());
         }
         return Err(error);
     }
@@ -819,8 +935,18 @@ pub fn run() {
         )
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    // 即使系统注销失败，未持久化的快捷键也不得触发文本采集。
+                    let active = app
+                        .state::<AppState>()
+                        .store
+                        .settings()
+                        .ok()
+                        .is_some_and(|settings| shortcut_is_active(&settings.shortcut, shortcut));
+                    if !active {
                         return;
                     }
                     // 在显示本应用之前记录目标，避免浮窗抢占焦点后读错控件。
