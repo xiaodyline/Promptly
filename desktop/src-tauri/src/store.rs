@@ -263,6 +263,48 @@ mod tests {
     }
 
     #[test]
+    fn each_generation_has_its_own_record_and_deletion_is_selective() {
+        let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+        store.save_user_settings("test-model", true).unwrap();
+        let first = store
+            .save_history("原文", "第一版", "polish", "test-model")
+            .unwrap()
+            .unwrap();
+        let second = store
+            .save_history("原文", "第二版", "concise", "test-model")
+            .unwrap()
+            .unwrap();
+        assert_ne!(first, second);
+        assert_eq!(store.list_history().unwrap().len(), 2);
+        store.update_history(second, "编辑后复制").unwrap();
+        let records = store.list_history().unwrap();
+        assert_eq!(
+            records.iter().find(|item| item.id == first).unwrap().result,
+            "第一版"
+        );
+        assert_eq!(
+            records
+                .iter()
+                .find(|item| item.id == second)
+                .unwrap()
+                .result,
+            "编辑后复制"
+        );
+        store.delete_history(Some(first)).unwrap();
+        assert_eq!(
+            store
+                .list_history()
+                .unwrap()
+                .iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            vec![second]
+        );
+        store.delete_history(None).unwrap();
+        assert!(store.list_history().unwrap().is_empty());
+    }
+
+    #[test]
     fn independent_settings_updates_do_not_overwrite_shortcut() {
         let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
         store.save_shortcut("Ctrl+Alt+Q").unwrap();

@@ -135,6 +135,28 @@ describe('优化工作区', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /重新生成/ }).hasAttribute('disabled')).toBe(false));
   });
 
+  it('历史界面可删除单条并清空剩余记录', async () => {
+    let records = [
+      { id: 1, original: '第一条原文', result: '第一条结果', mode: 'polish', model: 'test-model', created_at: '2026-01-01' },
+      { id: 2, original: '第二条原文', result: '第二条结果', mode: 'concise', model: 'test-model', created_at: '2026-01-02' },
+    ];
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string, args: { id?: number | null } | undefined) => {
+      if (command === 'list_history') return Promise.resolve([...records]);
+      if (command === 'delete_history') { records = args?.id == null ? [] : records.filter((record) => record.id !== args.id); return Promise.resolve(); }
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: /历史记录/ }));
+    await waitFor(() => expect(screen.getByText('第一条原文')).toBeTruthy());
+    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    await waitFor(() => expect(screen.queryByText('第一条原文')).toBeNull());
+    expect(screen.getByText('第二条原文')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '清空历史' }));
+    await waitFor(() => expect(screen.getByText('暂无历史记录')).toBeTruthy());
+    expect(screen.getByRole('button', { name: '清空历史' }).hasAttribute('disabled')).toBe(true);
+  });
+
   it('快捷键捕获标明剪贴板来源并使用捕获快照', async () => {
     let receive: (() => Promise<void>) | undefined;
     const marker = { sequence: 8, owner: 'owner', formats: [13], digest: 'snapshot-hash' };

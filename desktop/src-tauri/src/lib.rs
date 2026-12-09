@@ -350,6 +350,42 @@ mod ipc_tests {
             invoke(&window, "list_history", json!({}), local).unwrap(),
             json!([])
         );
+        let history_id = app
+            .state::<AppState>()
+            .store
+            .save_history("原文", "生成的结果", "polish", "test-model")
+            .unwrap()
+            .unwrap();
+        // 模拟复制的成功和失败，不访问交互桌面的剪贴板。
+        assert!(
+            finish_manual_copy(
+                &app.state::<AppState>().store,
+                Some(history_id),
+                "编辑后",
+                Err("复制失败")
+            )
+            .is_err()
+        );
+        assert_eq!(
+            app.state::<AppState>().store.list_history().unwrap()[0].result,
+            "生成的结果"
+        );
+        assert!(
+            finish_manual_copy(
+                &app.state::<AppState>().store,
+                Some(history_id),
+                "编辑后",
+                Ok(())
+            )
+            .unwrap()
+            .history_warning
+            .is_none()
+        );
+        assert_eq!(
+            invoke(&window, "list_history", json!({}), local).unwrap()[0]["result"],
+            "编辑后"
+        );
+        app.state::<AppState>().store.delete_history(None).unwrap();
         let (ticket, revision) = app.state::<AppState>().requests.advance().unwrap();
         assert!(app.state::<AppState>().requests.publish(
             revision,
@@ -721,15 +757,26 @@ async fn copy_result(
     clipboard::validate_output(&text)?;
     let copied_text = text.clone();
     // 系统剪贴板可能被其他进程占用，放到后台执行，避免阻塞桌面事件循环。
-    tauri::async_runtime::spawn_blocking(move || {
+    let copy_outcome = tauri::async_runtime::spawn_blocking(move || {
         let mut clipboard = arboard::Clipboard::new().map_err(|_| "剪贴板不可用")?;
         clipboard
             .set_text(&copied_text)
             .map_err(|_| "复制失败，请重试")
     })
     .await
-    .map_err(|_| "复制失败，请重试")??;
-    let history_warning = history_id.and_then(|id| state.store.update_history(id, &text).err());
+    .map_err(|_| "复制失败，请重试")?;
+    finish_manual_copy(&state.store, history_id, &text, copy_outcome)
+}
+
+// 复制和历史更新必须保持先后顺序；复制失败时不得把未交付的编辑写入历史。
+fn finish_manual_copy(
+    store: &Store,
+    history_id: Option<i64>,
+    text: &str,
+    copy_outcome: Result<(), &str>,
+) -> Result<CopyFeedback, String> {
+    copy_outcome.map_err(String::from)?;
+    let history_warning = history_id.and_then(|id| store.update_history(id, text).err());
     Ok(CopyFeedback { history_warning })
 }
 
