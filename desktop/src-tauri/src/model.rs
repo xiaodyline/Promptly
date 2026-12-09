@@ -79,6 +79,9 @@ pub fn parse_response(response: &Value) -> Result<Optimized, String> {
                         if result.optimized_text.trim().is_empty() {
                             return Err("模型结果为空".into());
                         }
+                        if result.optimized_text.contains('\0') {
+                            return Err("模型结果包含不受支持的空字符，请重试".into());
+                        }
                         return Ok(result);
                     }
                     _ => {}
@@ -169,6 +172,7 @@ mod tests {
             "{}",
             "",
             "{\"optimized_text\":\"\",\"questions\":[]}",
+            "{\"optimized_text\":\"前半段\\u0000后半段\",\"questions\":[]}",
             "{\"optimized_text\":\"正文\",\"questions\":[],\"unexpected\":true}",
         ] {
             assert!(parse_response(&json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":text}]}]})).is_err());

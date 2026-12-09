@@ -152,9 +152,6 @@ struct OperationStart {
     clipboard_marker: Option<clipboard::Marker>,
 }
 
-// 隔离窗口站写入测试尚被系统拒绝；通过真实隔离验收前不能自动修改用户剪贴板。
-const AUTO_COPY_VALIDATED: bool = false;
-
 /// 返回普通设置和凭据状态；绝不将已保存的 Key 交给前端。
 #[tauri::command]
 fn get_settings(state: State<'_, AppState>) -> Result<PublicSettings, String> {
@@ -279,9 +276,7 @@ async fn begin_operation(
         state.requests.advance()?.0
     };
     // 手动请求建立新基准；快捷键请求沿用捕获时的基准，不得悄悄重置。
-    let marker = if !AUTO_COPY_VALIDATED {
-        None
-    } else if from_capture {
+    let marker = if from_capture {
         clipboard_marker
     } else {
         tauri::async_runtime::spawn_blocking(clipboard::snapshot)
@@ -355,9 +350,7 @@ async fn copy_result(
     text: String,
     history_id: Option<i64>,
 ) -> Result<CopyFeedback, String> {
-    if text.trim().is_empty() {
-        return Err("没有可复制的结果".into());
-    }
+    clipboard::validate_output(&text)?;
     let copied_text = text.clone();
     // 系统剪贴板可能被其他进程占用，放到后台执行，避免阻塞桌面事件循环。
     tauri::async_runtime::spawn_blocking(move || {
@@ -380,9 +373,6 @@ async fn auto_copy(
     marker: Option<clipboard::Marker>,
     text: String,
 ) -> Result<String, String> {
-    if !AUTO_COPY_VALIDATED {
-        return Ok("unverified".into());
-    }
     let Some(marker) = marker else {
         return Ok("skipped".into());
     };
@@ -426,7 +416,7 @@ pub fn run() {
                         return;
                     };
                     std::thread::spawn(move || {
-                        let value = capture::capture(hwnd, sequence, AUTO_COPY_VALIDATED, || {
+                        let value = capture::capture(hwnd, sequence, true, || {
                             handle
                                 .state::<AppState>()
                                 .requests

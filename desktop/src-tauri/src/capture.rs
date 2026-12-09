@@ -135,6 +135,12 @@ fn capture_with<P: CapturePlatform, F: Fn() -> bool>(
     if let Some(initial) =
         initial.filter(|item| item.status == "ready" && !item.identity.is_empty())
     {
+        // 在开始读取选区前建立基准，减少将之后的新复制当作原始状态的风险。
+        let selection_marker = track_clipboard
+            .then(|| platform.clipboard_snapshot())
+            .flatten()
+            .filter(|marker| marker.matches_sequence(initial_sequence));
+        ensure_not_canceled(&canceled)?;
         let selection = platform.inspect(hwnd, true);
         ensure_not_canceled(&canceled)?;
         reject_protected(selection.as_ref())?;
@@ -152,15 +158,10 @@ fn capture_with<P: CapturePlatform, F: Fn() -> bool>(
                     && platform.foreground() == hwnd
                     && let Some(text) = result.text.filter(|value| !value.trim().is_empty())
                 {
-                    let marker = track_clipboard
-                        .then(|| platform.clipboard_snapshot())
-                        .flatten()
-                        .filter(|marker| marker.matches_sequence(initial_sequence));
-                    ensure_not_canceled(&canceled)?;
                     return Ok(Captured {
                         text,
                         source: "选区".into(),
-                        clipboard_marker: marker,
+                        clipboard_marker: selection_marker,
                     });
                 }
             }
@@ -421,6 +422,9 @@ mod tests {
         clipboard: Result<String, String>,
         reads: usize,
         cancel_on_read: Option<Rc<Cell<bool>>>,
+        snapshot: Option<Marker>,
+        read_marker: Option<Marker>,
+        events: Vec<&'static str>,
     }
 
     impl FakePlatform {
@@ -434,6 +438,9 @@ mod tests {
                 clipboard: Ok("预先复制的原文\n第二行".into()),
                 reads: 0,
                 cancel_on_read: None,
+                snapshot: None,
+                read_marker: None,
+                events: Vec::new(),
             }
         }
     }
@@ -443,24 +450,35 @@ mod tests {
             self.foregrounds.pop_front().expect("未模拟的前台窗口读取")
         }
         fn inspect(&mut self, hwnd: isize, selection: bool) -> Option<WorkerResult> {
+            self.events
+                .push(if selection { "selection" } else { "preflight" });
             let (expected_hwnd, expected_selection, result) =
                 self.inspections.pop_front().expect("未模拟的控件检查");
             assert_eq!((hwnd, selection), (expected_hwnd, expected_selection));
             result
         }
         fn clipboard_snapshot(&mut self) -> Option<Marker> {
-            panic!("此测试不应读取剪贴板基准")
+            self.events.push("snapshot");
+            self.snapshot.clone()
         }
         fn clipboard_read(
             &mut self,
             track_marker: bool,
         ) -> Result<(String, Option<Marker>), String> {
-            assert!(!track_marker);
             self.reads += 1;
             if let Some(cancel) = &self.cancel_on_read {
                 cancel.set(true);
             }
-            self.clipboard.clone().map(|text| (text, None))
+            self.clipboard.clone().map(|text| {
+                (
+                    text,
+                    if track_marker {
+                        self.read_marker.clone()
+                    } else {
+                        None
+                    },
+                )
+            })
         }
     }
 
@@ -477,6 +495,28 @@ mod tests {
         let captured = capture_with(&mut platform, 7, None, false, || false).unwrap();
         assert_eq!(captured.source, "选区");
         assert_eq!(captured.text, "中文选区\n第二行");
+        assert_eq!(platform.reads, 0);
+    }
+
+    #[test]
+    fn direct_selection_snapshots_clipboard_before_reading_selection() {
+        let mut selected = target("selected", &[1, 2]);
+        selected.text = Some("选区原文".into());
+        let mut platform =
+            FakePlatform::new(&[7, 7], vec![ready(7), (7, true, Some(selected)), ready(7)]);
+        platform.snapshot = Some(
+            serde_json::from_value(serde_json::json!({
+                "sequence": 7, "owner": "owner", "formats": [13], "digest": "hash"
+            }))
+            .unwrap(),
+        );
+        let captured = capture_with(&mut platform, 7, Some(7), true, || false).unwrap();
+        assert_eq!(
+            platform.events,
+            ["preflight", "snapshot", "selection", "preflight"]
+        );
+        assert_eq!(captured.source, "选区");
+        assert!(captured.clipboard_marker.is_some());
         assert_eq!(platform.reads, 0);
     }
 
@@ -510,6 +550,30 @@ mod tests {
             assert_eq!(captured.source, "剪贴板");
             assert_eq!(platform.reads, 1);
         }
+    }
+
+    #[test]
+    fn fallback_uses_marker_from_clipboard_read_not_earlier_selection_snapshot() {
+        let mut platform = FakePlatform::new(
+            &[7, 7, 7],
+            vec![ready(7), (7, true, None), ready(7), ready(7)],
+        );
+        platform.snapshot = Some(
+            serde_json::from_value(serde_json::json!({
+                "sequence": 7, "owner": "owner", "formats": [13], "digest": "first"
+            }))
+            .unwrap(),
+        );
+        platform.read_marker = Some(
+            serde_json::from_value(serde_json::json!({
+                "sequence": 8, "owner": "owner", "formats": [13], "digest": "second"
+            }))
+            .unwrap(),
+        );
+        let captured = capture_with(&mut platform, 7, Some(7), true, || false).unwrap();
+        assert_eq!(captured.text, "预先复制的原文\n第二行");
+        assert_eq!(captured.source, "剪贴板");
+        assert_eq!(captured.clipboard_marker, platform.read_marker);
     }
 
     #[test]
