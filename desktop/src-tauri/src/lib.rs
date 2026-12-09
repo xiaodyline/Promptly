@@ -757,14 +757,10 @@ async fn copy_result(
     clipboard::validate_output(&text)?;
     let copied_text = text.clone();
     // 系统剪贴板可能被其他进程占用，放到后台执行，避免阻塞桌面事件循环。
-    let copy_outcome = tauri::async_runtime::spawn_blocking(move || {
-        let mut clipboard = arboard::Clipboard::new().map_err(|_| "剪贴板不可用")?;
-        clipboard
-            .set_text(&copied_text)
-            .map_err(|_| "复制失败，请重试")
-    })
-    .await
-    .map_err(|_| "复制失败，请重试")?;
+    let copy_outcome =
+        tauri::async_runtime::spawn_blocking(move || clipboard::copy_explicitly(&copied_text))
+            .await
+            .map_err(|_| "复制失败，请重试")?;
     finish_manual_copy(&state.store, history_id, &text, copy_outcome)
 }
 

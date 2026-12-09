@@ -81,6 +81,35 @@ pub fn copy_if_unchanged(marker: Marker, text: String) -> Result<bool, String> {
     }
 }
 
+/// 根据用户主动操作写入结果；调用方负责在后台线程执行并处理历史更新。
+pub fn copy_explicitly(text: &str) -> Result<(), &'static str> {
+    unsafe {
+        // 隔离测试中 NULL 句柄未能可靠检测同进程其他线程占用；改用专属窗口打开。
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+        .map_err(|_| "剪贴板不可用")?;
+        let result = (|| {
+            let _guard =
+                Clipboard::new_attempts_for(window.0.cast(), 5).map_err(|_| "剪贴板不可用")?;
+            raw::set_string(text).map_err(|_| "复制失败；剪贴板原内容可能已被清空")
+        })();
+        let _ = DestroyWindow(window);
+        result
+    }
+}
+
 /// 校验可复制的正文；Windows 文本格式以空字符结尾，内部空字符会造成截断。
 pub fn validate_output(text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
@@ -1027,6 +1056,7 @@ mod tests {
                 release_rx.recv().unwrap();
             });
             ready_rx.recv().unwrap();
+            assert!(copy_explicitly("占用时的手动复制").is_err());
             assert!(write_locked(&current, "占用时不能写入").is_err());
             release_tx.send(()).unwrap();
             holder.join().unwrap();
@@ -1036,6 +1066,23 @@ mod tests {
                 formats::Unicode.read_clipboard(&mut actual).unwrap();
                 assert_eq!(actual, "用户新内容");
             }
+            copy_explicitly("恢复后的手动复制").unwrap();
+            {
+                let _guard = Clipboard::new_attempts(5).unwrap();
+                let mut actual = String::new();
+                formats::Unicode.read_clipboard(&mut actual).unwrap();
+                assert_eq!(actual, "恢复后的手动复制");
+            }
+            // 手动复制窗口已销毁，重新建立有存活所有者的基准供并发测试使用。
+            {
+                let _guard = Clipboard::new_attempts_for(owner.0.cast(), 5).unwrap();
+                clipboard_win::empty().unwrap();
+                raw::set_string_with("并发测试原文", clipboard_win::options::NoClear).unwrap();
+            }
+            let current = {
+                let _guard = Clipboard::new_attempts(5).unwrap();
+                marker_locked().unwrap()
+            };
             // 另一个真实线程在请求基准后复制 B，旧基准的子进程不能覆盖 B。
             let (copied_tx, copied_rx) = std::sync::mpsc::channel();
             let (finish_tx, finish_rx) = std::sync::mpsc::channel();
@@ -1308,6 +1355,15 @@ mod tests {
                 assert!(marker_locked().is_none());
             }
             assert!(handle(Request::Read { track_marker: true }).is_err());
+            // 手动复制走真实产品路径，且只写入已验证的隔离窗口站。
+            copy_explicitly("手动复制的中文\n第二行").unwrap();
+            {
+                let _guard = Clipboard::new_attempts(5).unwrap();
+                let mut actual = String::new();
+                formats::Unicode.read_clipboard(&mut actual).unwrap();
+                assert_eq!(actual, "手动复制的中文\n第二行");
+            }
+            println!("隔离窗口站的手动复制通过");
             DestroyWindow(delayed_owner).unwrap();
             DestroyWindow(owner).unwrap();
             SetThreadDesktop(previous_desktop).unwrap();

@@ -497,4 +497,30 @@ describe('优化工作区', () => {
     fireEvent.click(screen.getByRole('button', { name: '复制' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '已复制' })).toBeTruthy());
   });
+
+  it('采集不到选区和剪贴板后仍可手动输入、优化和复制', async () => {
+    let receive: (() => Promise<void>) | undefined;
+    let polls = 0;
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.listen.mockImplementation((event: string, handler: () => Promise<void>) => {
+      if (event === 'promptly-capture') receive = handler;
+      return Promise.resolve(() => {});
+    });
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'take_capture') return ++polls === 1 ? Promise.resolve(null) : Promise.reject('剪贴板为空，请先复制文字');
+      if (command === 'optimize') return Promise.resolve(result('手动输入的优化结果'));
+      if (command === 'copy_result') return Promise.resolve({ history_warning: null });
+      return fallback(command);
+    });
+    render(<App />);
+    await waitFor(() => expect(polls).toBe(1));
+    await act(async () => { await receive!(); });
+    expect(screen.getByRole('status').textContent).toContain('剪贴板为空');
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '手动输入原文' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('手动输入的优化结果'));
+    expect(calls.invoke.mock.calls.find(([command]) => command === 'optimize')?.[1]?.original).toBe('手动输入原文');
+    fireEvent.click(screen.getByRole('button', { name: '复制' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '已复制' })).toBeTruthy());
+  });
 });
