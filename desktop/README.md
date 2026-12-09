@@ -18,7 +18,7 @@ Windows 本地提示词优化工作区，使用 React、TypeScript、Tauri 2 和
 
 ## 使用与数据
 
-在设置中保存自己的 OpenAI API Key 和模型名称。Key 交给 Windows 凭据管理器，普通数据库和日志不保存明文；优化请求发送到 OpenAI，取消不能撤回已发送内容。本地历史默认关闭，可手动开启、删除和清空；未启用数据库加密，删除不承诺安全擦除。
+在设置中保存自己的 OpenAI API Key 和模型名称。Key 交给 Windows 凭据管理器，普通数据库和日志不保存明文；所用库采用 `CRED_PERSIST_ENTERPRISE`，若 Windows 账户启用凭据漫游，Key 可能随同一账户出现在其他设备（[Windows 凭据持久化说明](https://learn.microsoft.com/windows/win32/api/wincred/ns-wincred-credentialw)）。优化请求发送到 OpenAI，取消不能撤回已发送内容。本地历史默认关闭，可手动开启、删除和清空；未启用数据库加密，删除不承诺安全擦除。
 
 全局快捷键尝试通过隔离进程读取选区，失败后在确认目标安全且焦点未变化时读取用户预先复制的剪贴板文本。Codex App 的 Rust 原生路径尚未实测；当前版本**不执行自动复制**，结果需要手动点击复制。隔离剪贴板写入测试及桌面端到端流程仍未通过验收，请以 OpenSpec 任务进度为准。遇到不支持或无法确认的情况可使用手动工作区。
 
