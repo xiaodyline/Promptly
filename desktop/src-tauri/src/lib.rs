@@ -22,12 +22,108 @@ pub fn run_worker() -> bool {
 
 struct AppState {
     store: Store,
-    // 请求编号同时保护取消和历史写入，避免旧响应产生可见副作用。
-    revision: GenerationGate,
-    capture_revision: AtomicU64,
-    pending_capture: Mutex<Option<Result<capture::Captured, String>>>,
+    requests: RequestCoordinator,
     shortcut_error: Mutex<Option<String>>,
     shortcut_update: Mutex<()>,
+}
+
+#[derive(Serialize)]
+struct CaptureDelivery {
+    #[serde(flatten)]
+    captured: capture::Captured,
+    ticket: u64,
+}
+
+/// 在同一锁内管理采集版本和待交付结果，避免被新操作取代的采集重新出现。
+#[derive(Default)]
+struct RequestCoordinator {
+    revision: GenerationGate,
+    capture_revision: AtomicU64,
+    pending: Mutex<Option<Result<CaptureDelivery, String>>>,
+}
+
+impl RequestCoordinator {
+    /// 开始新操作并清除旧采集；快捷键采集沿用分配的请求票据。
+    fn advance(&self) -> Result<(u64, u64), String> {
+        let mut pending = self.pending.lock().map_err(|_| "捕获结果不可用")?;
+        let ticket = self.revision.advance()?;
+        let capture_revision = self.capture_revision.fetch_add(1, Ordering::SeqCst) + 1;
+        *pending = None;
+        Ok((ticket, capture_revision))
+    }
+
+    /// 仅当采集版本和请求票据仍有效时交付；锁与新操作串行化。
+    fn publish(
+        &self,
+        capture_revision: u64,
+        ticket: u64,
+        value: Result<capture::Captured, String>,
+    ) -> bool {
+        let Ok(mut pending) = self.pending.lock() else {
+            return false;
+        };
+        if self.capture_revision.load(Ordering::SeqCst) != capture_revision
+            || !self.revision.is_current(ticket).unwrap_or(false)
+        {
+            return false;
+        }
+        *pending = Some(value.map(|captured| CaptureDelivery { captured, ticket }));
+        true
+    }
+
+    fn take(&self) -> Result<Option<CaptureDelivery>, String> {
+        match self.pending.lock().map_err(|_| "捕获结果不可用")?.take() {
+            Some(Ok(value)) => Ok(Some(value)),
+            Some(Err(error)) => Err(error),
+            None => Ok(None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    fn capture(text: &str) -> capture::Captured {
+        capture::Captured {
+            text: text.into(),
+            source: "剪贴板".into(),
+            clipboard_marker: None,
+        }
+    }
+
+    #[test]
+    fn newer_operation_invalidates_unpublished_and_delivered_capture() {
+        let requests = RequestCoordinator::default();
+        let (old_ticket, old_revision) = requests.advance().unwrap();
+        let (ticket, revision) = requests.advance().unwrap();
+        assert!(!requests.publish(old_revision, old_ticket, Ok(capture("旧内容"))));
+        assert!(requests.publish(revision, ticket, Ok(capture("新内容"))));
+        let delivered = requests.take().unwrap().unwrap();
+        assert_eq!(delivered.ticket, ticket);
+        assert_eq!(delivered.captured.text, "新内容");
+        requests.advance().unwrap();
+        assert!(!requests.revision.is_current(delivered.ticket).unwrap());
+    }
+
+    #[test]
+    fn concurrent_publish_and_new_request_never_leave_old_capture_pending() {
+        use std::sync::{Arc, Barrier};
+        let requests = Arc::new(RequestCoordinator::default());
+        let (ticket, revision) = requests.advance().unwrap();
+        let start = Arc::new(Barrier::new(2));
+        let worker_requests = requests.clone();
+        let worker_start = start.clone();
+        let worker = std::thread::spawn(move || {
+            worker_start.wait();
+            worker_requests.publish(revision, ticket, Ok(capture("旧内容")));
+        });
+        start.wait();
+        requests.advance().unwrap();
+        worker.join().unwrap();
+        assert!(requests.take().unwrap().is_none());
+        assert!(!requests.revision.is_current(ticket).unwrap());
+    }
 }
 
 #[derive(Serialize)]
@@ -75,17 +171,8 @@ fn get_settings(state: State<'_, AppState>) -> Result<PublicSettings, String> {
 
 /// 读取一次快捷键捕获结果；成功后从内存槽清除，避免重复处理。
 #[tauri::command]
-fn take_capture(state: State<'_, AppState>) -> Result<Option<capture::Captured>, String> {
-    match state
-        .pending_capture
-        .lock()
-        .map_err(|_| "捕获结果不可用")?
-        .take()
-    {
-        Some(Ok(value)) => Ok(Some(value)),
-        Some(Err(error)) => Err(error),
-        None => Ok(None),
-    }
+fn take_capture(state: State<'_, AppState>) -> Result<Option<CaptureDelivery>, String> {
+    state.requests.take()
 }
 
 /// 替换全局快捷键；若新快捷键冲突，保持旧快捷键和配置不变。
@@ -179,8 +266,18 @@ async fn begin_operation(
     state: State<'_, AppState>,
     from_capture: bool,
     clipboard_marker: Option<clipboard::Marker>,
+    capture_ticket: Option<u64>,
 ) -> Result<OperationStart, String> {
-    let ticket = state.revision.advance()?;
+    // 快捷键在启动采集时已经分配票据；旧采集不能通过重新分配票据复活。
+    let ticket = if from_capture {
+        let ticket = capture_ticket.ok_or("捕获请求已失效")?;
+        if !state.requests.revision.is_current(ticket)? {
+            return Err("请求已取消或被新请求取代".into());
+        }
+        ticket
+    } else {
+        state.requests.advance()?.0
+    };
     // 手动请求建立新基准；快捷键请求沿用捕获时的基准，不得悄悄重置。
     let marker = if !AUTO_COPY_VALIDATED {
         None
@@ -192,7 +289,7 @@ async fn begin_operation(
             .ok()
             .flatten()
     };
-    if !state.revision.is_current(ticket)? {
+    if !state.requests.revision.is_current(ticket)? {
         return Err("请求已取消或被新请求取代".into());
     }
     Ok(OperationStart {
@@ -204,7 +301,7 @@ async fn begin_operation(
 /// 取消当前请求的后续副作用，不承诺撤回服务端已收到的数据。
 #[tauri::command]
 fn cancel_operation(state: State<'_, AppState>) -> Result<(), String> {
-    state.revision.advance()?;
+    state.requests.advance()?;
     Ok(())
 }
 
@@ -217,16 +314,17 @@ async fn optimize(
     mode: String,
 ) -> Result<Delivered, String> {
     // 请求排队期间若已被取消，就不再读取凭据或向服务端发送文本。
-    if !state.revision.is_current(ticket)? {
+    if !state.requests.revision.is_current(ticket)? {
         return Err("请求已取消或被新请求取代".into());
     }
     let settings = state.store.settings()?;
     let key = credentials::read()?.ok_or("请先配置 OpenAI API Key")?;
-    if !state.revision.is_current(ticket)? {
+    if !state.requests.revision.is_current(ticket)? {
         return Err("请求已取消或被新请求取代".into());
     }
     let result = model::optimize(&key, &settings.model, &original, &mode).await?;
     let (history_id, history_warning) = state
+        .requests
         .revision
         .if_current(ticket, || {
             Ok(
@@ -290,6 +388,7 @@ async fn auto_copy(
     };
     // 锁住请求版本直到提交或跳过，避免旧请求在新请求之后覆盖剪贴板。
     let copied = state
+        .requests
         .revision
         .if_current(ticket, || clipboard::copy_if_unchanged(marker, text))?
         .unwrap_or(false);
@@ -323,22 +422,21 @@ pub fn run() {
                     let sequence = capture::clipboard_sequence();
                     let handle = app.clone();
                     let state = app.state::<AppState>();
-                    let _ = state.revision.advance();
-                    let revision = state.capture_revision.fetch_add(1, Ordering::SeqCst) + 1;
+                    let Ok((ticket, revision)) = state.requests.advance() else {
+                        return;
+                    };
                     std::thread::spawn(move || {
                         let value = capture::capture(hwnd, sequence, AUTO_COPY_VALIDATED, || {
                             handle
                                 .state::<AppState>()
+                                .requests
                                 .capture_revision
                                 .load(Ordering::SeqCst)
                                 != revision
                         });
                         let state = handle.state::<AppState>();
-                        if state.capture_revision.load(Ordering::SeqCst) != revision {
+                        if !state.requests.publish(revision, ticket, value) {
                             return;
-                        }
-                        if let Ok(mut pending) = state.pending_capture.lock() {
-                            *pending = Some(value);
                         }
                         if let Some(window) = handle.get_webview_window("main") {
                             let _ = window.show();
@@ -357,9 +455,7 @@ pub fn run() {
             let shortcut = store.settings().map_err(std::io::Error::other)?.shortcut;
             app.manage(AppState {
                 store,
-                revision: GenerationGate::default(),
-                capture_revision: AtomicU64::new(0),
-                pending_capture: Mutex::new(None),
+                requests: RequestCoordinator::default(),
                 shortcut_error: Mutex::new(None),
                 shortcut_update: Mutex::new(()),
             });
@@ -395,11 +491,7 @@ pub fn run() {
                 // 关闭仅隐藏窗口；同步取消请求以阻止迟到结果写入历史。
                 api.prevent_close();
                 let state = window.state::<AppState>();
-                let _ = state.revision.advance();
-                state.capture_revision.fetch_add(1, Ordering::SeqCst);
-                if let Ok(mut pending) = state.pending_capture.lock() {
-                    *pending = None;
-                }
+                let _ = state.requests.advance();
                 let _ = window.emit("promptly-cancel", ());
                 let _ = window.hide();
             }

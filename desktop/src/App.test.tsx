@@ -118,7 +118,7 @@ describe('优化工作区', () => {
       if (command === 'get_settings') return Promise.resolve(initial);
       if (command === 'take_capture') {
         if (!captured) { captured = true; return Promise.resolve(null); }
-        return Promise.resolve({ text: '已复制的文本', source: '剪贴板', clipboard_marker: null });
+        return Promise.resolve({ text: '已复制的文本', source: '剪贴板', clipboard_marker: null, ticket: 5 });
       }
       if (command === 'begin_operation') return Promise.resolve({ ticket: 5, clipboard_marker: null });
       if (command === 'optimize') return Promise.resolve(result('优化结果'));
@@ -132,6 +132,55 @@ describe('优化工作区', () => {
     await waitFor(() => expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).value).toBe('已复制的文本'));
     expect(screen.getByText('来源：剪贴板')).toBeTruthy();
     await waitFor(() => expect(calls.invoke.mock.calls.some(([command, args]) => command === 'optimize' && args?.original === '已复制的文本')).toBe(true));
+    expect(calls.invoke.mock.calls.some(([command, args]) => command === 'begin_operation' && args?.captureTicket === 5)).toBe(true);
+  });
+
+  it('手动开始新请求后，迟到的快捷键采集不会覆盖原文', async () => {
+    let receive: (() => Promise<void>) | undefined;
+    const capture = deferred<{ text: string; source: string; clipboard_marker: null; ticket: number }>();
+    const pending = deferred<ReturnType<typeof result>>();
+    calls.listen.mockImplementation((event: string, handler: () => Promise<void>) => {
+      if (event === 'promptly-capture') receive = handler;
+      return Promise.resolve(() => {});
+    });
+    let polls = 0;
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'take_capture') return ++polls === 1 ? Promise.resolve(null) : capture.promise;
+      if (command === 'optimize') return pending.promise;
+      return fallback(command);
+    });
+    render(<App />);
+    await waitFor(() => expect(polls).toBe(1));
+    const event = receive!();
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '手动输入的新请求' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect(calls.invoke.mock.calls.some(([command]) => command === 'optimize')).toBe(true));
+    await act(async () => { capture.resolve({ text: '迟到的旧采集', source: '剪贴板', clipboard_marker: null, ticket: 1 }); await event; });
+    expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).value).toBe('手动输入的新请求');
+    expect(calls.invoke.mock.calls.filter(([command]) => command === 'begin_operation')).toHaveLength(1);
+  });
+
+  it('失效的快捷键票据不会替换工作区原文', async () => {
+    let receive: (() => Promise<void>) | undefined;
+    let polls = 0;
+    calls.listen.mockImplementation((event: string, handler: () => Promise<void>) => {
+      if (event === 'promptly-capture') receive = handler;
+      return Promise.resolve(() => {});
+    });
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string, args: { fromCapture?: boolean } | undefined) => {
+      if (command === 'take_capture') return Promise.resolve(++polls === 1 ? null : { text: '过期采集', source: '剪贴板', clipboard_marker: null, ticket: 1 });
+      if (command === 'begin_operation' && args?.fromCapture) return Promise.reject('请求已取消或被新请求取代');
+      return fallback(command);
+    });
+    render(<App />);
+    await waitFor(() => expect(polls).toBe(1));
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '正在编辑的原文' } });
+    await act(async () => { await receive!(); });
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('请求已取消'));
+    expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).value).toBe('正在编辑的原文');
+    expect(calls.invoke.mock.calls.some(([command]) => command === 'optimize')).toBe(false);
   });
 
   it('窗口关闭事件取消等待状态并忽略迟到结果', async () => {

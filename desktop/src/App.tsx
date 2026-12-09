@@ -7,7 +7,7 @@ type Mode = 'concise' | 'polish';
 type Settings = { model: string; history_enabled: boolean; shortcut: string };
 type PublicSettings = { settings: Settings; key_configured: boolean; shortcut_error: string | null };
 type ClipboardMarker = { sequence: number; owner: string; formats: number[] };
-type Captured = { text: string; source: string; clipboard_marker: ClipboardMarker | null };
+type Captured = { text: string; source: string; clipboard_marker: ClipboardMarker | null; ticket: number };
 type OperationStart = { ticket: number; clipboard_marker: ClipboardMarker | null };
 type Result = { optimized_text: string; questions: string[]; history_id: number | null; history_warning: string | null };
 type HistoryItem = { id: number; original: string; result: string; mode: Mode; model: string; created_at: string };
@@ -57,14 +57,12 @@ export default function App() {
     let disposed = false;
     // 先订阅事件再读取待处理槽，避免快捷键恰好发生在页面初始化期间。
     const receive = async () => {
+      const request = requestVersion.current;
       try {
         const captured = await invoke<Captured | null>('take_capture');
-        if (!captured || disposed) return;
-        setOriginal(captured.text); originalRef.current = captured.text;
-        setSource(captured.source);
-        setSection('workspace');
-        void optimize(captured.text, modeRef.current, captured.clipboard_marker, true);
-      } catch (error) { if (!disposed) setNotice(message(error)); }
+        if (!captured || disposed || request !== requestVersion.current) return;
+        void optimize(captured.text, modeRef.current, captured.clipboard_marker, captured);
+      } catch (error) { if (!disposed && request === requestVersion.current) setNotice(message(error)); }
     };
     let unlisten: (() => void) | undefined;
     void listen('promptly-capture', receive).then((stop) => {
@@ -88,15 +86,20 @@ export default function App() {
   }, []);
 
   // 新请求取代旧请求；生成期间发生的编辑不会被迟到结果覆盖。
-  async function optimize(input = originalRef.current, chosen = modeRef.current, marker: ClipboardMarker | null = null, fromCapture = false) {
+  async function optimize(input = originalRef.current, chosen = modeRef.current, marker: ClipboardMarker | null = null, capture: Captured | null = null) {
     if (!input.trim()) { setNotice('请先输入需要优化的文字'); return; }
     const request = ++requestVersion.current;
     const edit = editVersion.current;
     const snapshot = input;
     setBusy(true); setNotice(''); setCandidate(null); setCopied(false);
     try {
-      const start = await invoke<OperationStart>('begin_operation', { fromCapture, clipboardMarker: marker });
+      const start = await invoke<OperationStart>('begin_operation', { fromCapture: !!capture, clipboardMarker: marker, captureTicket: capture?.ticket ?? null });
       if (request !== requestVersion.current) return;
+      // 票据已通过后端校验后才替换原文，避免过期采集覆盖较新的手动输入。
+      if (capture) {
+        setOriginal(snapshot); originalRef.current = snapshot;
+        setSource(capture.source); setSection('workspace');
+      }
       const value = await invoke<Result>('optimize', { ticket: start.ticket, original: snapshot, mode: chosen });
       if (request !== requestVersion.current) return;
       if (edit !== editVersion.current) {
