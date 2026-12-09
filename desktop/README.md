@@ -9,12 +9,15 @@ Windows 本地提示词优化工作区，使用 React、TypeScript、Tauri 2 和
 - 首次在 `desktop` 目录运行 `npm install`；开发使用 `npm run tauri dev`。前端检查使用 `npm test` 和 `npm run build`，Rust 测试使用 `cargo test --manifest-path src-tauri/Cargo.toml`。
 - 本机构建可执行文件使用 `npm run tauri build -- --no-bundle`；完整安装、托盘和卸载流程尚未验收。
 - `package-lock.json` 与 `src-tauri/Cargo.lock` 固定依赖；运行前将 Rust 工具链目录加入当前进程 `PATH`。
+- 本机验证环境：Windows 11 专业版 `10.0.22000`、WebView2 Runtime `158.0.4370.61`、Rust/Cargo `1.100.1`、Node `24.14.1`、npm `11.11.0`；依赖锁定版本包括 Tauri `2.13.0`、React `19.3.1`、TypeScript `6.0.3`、Vite `8.4.2`。
 
 ## 前后端边界
 
-主窗口加载应用打包的本地页面，生产环境 CSP 将脚本限制在本地，样式允许本地资源和内联样式，前端连接仅允许 Tauri IPC；开发环境额外允许本地 Vite WebSocket。未安装 URL 打开插件，前端没有直接调用 OpenAI 或读取已保存凭据的命令。Rust 后端将模型请求固定发往 OpenAI Responses API。
+主窗口加载应用打包的本地页面，生产环境 CSP 将脚本限制在本地，样式允许本地资源和内联样式，前端连接仅允许 Tauri IPC；开发环境额外允许本地 Vite WebSocket。导航守卫只允许 Tauri 本地源和 `about:blank`，调试构建额外允许 `http://localhost:1420`，其他地址不在主窗口加载。未安装 URL 打开插件，前端没有直接调用 OpenAI 或读取已保存凭据的命令。Rust 后端将模型请求固定发往 OpenAI Responses API。
 
 主窗口通过 Tauri 命令读取或保存普通设置、注册快捷键、保存或删除 Key、开始或取消优化、处理结果复制、读取捕获结果及管理历史。前端可获取“是否配置 Key”的状态，但无法通过这些命令读取已保存的 Key；系统快捷键、窗口和托盘逻辑留在后端。权限清单位于 `src-tauri/capabilities/default.json`；当前只授予主窗口 `core:default`，自定义命令由后端显式注册。
+
+`cargo test --manifest-path src-tauri/Cargo.toml ipc_tests` 使用 Tauri 模拟运行时和项目配置，检查本地 IPC 参数、过期票据、远程来源和未注册命令；导航源判断有独立测试。模拟运行时不会启动真实 WebView，真实窗口的导航及生命周期仍需桌面验收。
 
 ## 使用与数据
 

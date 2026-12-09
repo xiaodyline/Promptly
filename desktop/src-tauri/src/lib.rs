@@ -15,6 +15,22 @@ use store::{HistoryItem, Settings, Store};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+// 主窗口仅允许应用自身页面；开发构建额外允许配置的 Vite 地址。
+fn allowed_navigation(url: &tauri::Url, development: bool) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let app = (url.scheme() == "http"
+        && url.host_str() == Some("tauri.localhost")
+        && url.port().is_none())
+        || (url.scheme() == "tauri" && url.host_str() == Some("localhost") && url.port().is_none());
+    let dev = development
+        && url.scheme() == "http"
+        && url.host_str() == Some("localhost")
+        && url.port() == Some(1420);
+    app || dev || url.as_str() == "about:blank"
+}
+
 /// 若由主程序启动为 UI Automation 隔离探针，则执行探针并退出。
 pub fn run_worker() -> bool {
     capture::worker_main() || clipboard::worker_main()
@@ -165,6 +181,208 @@ mod request_tests {
         assert!(outcome.is_none());
         assert!(store.list_history().unwrap().is_empty());
         assert_eq!(copies.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[cfg(test)]
+mod ipc_tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use tauri::{
+        WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+        ipc::{CallbackFn, InvokeBody},
+        test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
+        webview::InvokeRequest,
+    };
+
+    fn invoke(
+        window: &WebviewWindow<MockRuntime>,
+        command: &str,
+        body: Value,
+        url: &str,
+    ) -> Result<Value, Value> {
+        get_ipc_response(
+            window,
+            InvokeRequest {
+                cmd: command.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: url.parse().unwrap(),
+                body: InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|body| body.deserialize::<Value>().unwrap())
+    }
+
+    #[test]
+    fn navigation_allows_only_app_origin_and_development_server() {
+        for url in [
+            "http://tauri.localhost/",
+            "tauri://localhost/index.html",
+            "about:blank",
+        ] {
+            assert!(allowed_navigation(&url.parse().unwrap(), false), "{url}");
+        }
+        for url in [
+            "https://example.com/",
+            "http://tauri.localhost.example.com/",
+            "http://localhost:1420/",
+            "file:///C:/private.txt",
+            "javascript:alert(1)",
+        ] {
+            assert!(!allowed_navigation(&url.parse().unwrap(), false), "{url}");
+        }
+        assert!(allowed_navigation(
+            &"http://localhost:1420/".parse().unwrap(),
+            true
+        ));
+        assert!(!allowed_navigation(
+            &"http://localhost:1421/".parse().unwrap(),
+            true
+        ));
+        assert!(!allowed_navigation(
+            &"http://user@tauri.localhost/".parse().unwrap(),
+            true
+        ));
+    }
+
+    #[test]
+    fn tauri_ipc_accepts_local_arguments_and_rejects_stale_or_remote_commands() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "promptly-ipc-test-{}-{unique}.sqlite3",
+            std::process::id()
+        ));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let state = AppState {
+            store: Store::open(&path).unwrap(),
+            requests: RequestCoordinator::default(),
+            shortcut_error: Mutex::new(None),
+            shortcut_update: Mutex::new(()),
+        };
+        let app = mock_builder()
+            .manage(state)
+            .invoke_handler(tauri::generate_handler![
+                save_settings,
+                list_history,
+                take_capture,
+                begin_operation,
+                cancel_operation,
+                optimize,
+                auto_copy,
+                copy_result,
+                save_key
+            ])
+            .build(tauri::generate_context!())
+            .unwrap();
+        let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .build()
+            .unwrap();
+        let local = "http://tauri.localhost/";
+        let settings = invoke(
+            &window,
+            "save_settings",
+            json!({"model":"test-model", "historyEnabled":true}),
+            local,
+        )
+        .unwrap();
+        assert_eq!(settings["model"], "test-model");
+        assert_eq!(settings["history_enabled"], true);
+        assert_eq!(
+            invoke(&window, "list_history", json!({}), local).unwrap(),
+            json!([])
+        );
+        let (ticket, revision) = app.state::<AppState>().requests.advance().unwrap();
+        assert!(app.state::<AppState>().requests.publish(
+            revision,
+            ticket,
+            Ok(capture::Captured {
+                text: "合成的预复制原文".into(),
+                source: "剪贴板".into(),
+                clipboard_marker: None,
+            })
+        ));
+        let delivered = invoke(&window, "take_capture", json!({}), local).unwrap();
+        assert_eq!(delivered["text"], "合成的预复制原文");
+        assert_eq!(delivered["source"], "剪贴板");
+        assert_eq!(delivered["ticket"], ticket);
+        let start = invoke(
+            &window,
+            "begin_operation",
+            json!({"fromCapture":true,"clipboardMarker":null,"captureTicket":ticket}),
+            local,
+        )
+        .unwrap();
+        assert_eq!(start["ticket"], ticket);
+        invoke(&window, "cancel_operation", json!({}), local).unwrap();
+        assert_eq!(
+            invoke(
+                &window,
+                "auto_copy",
+                json!({"ticket":ticket,"marker":null,"text":"合成结果"}),
+                local
+            )
+            .unwrap(),
+            "skipped"
+        );
+        assert!(
+            invoke(
+                &window,
+                "optimize",
+                json!({"ticket":ticket,"original":"合成原文","mode":"polish"}),
+                local
+            )
+            .is_err()
+        );
+        assert!(
+            invoke(
+                &window,
+                "copy_result",
+                json!({"text":"","historyId":null}),
+                local
+            )
+            .is_err()
+        );
+        assert!(invoke(&window, "save_key", json!({"key":""}), local).is_err());
+        assert!(
+            invoke(
+                &window,
+                "begin_operation",
+                json!({"fromCapture":true,"clipboardMarker":null,"captureTicket":ticket}),
+                local
+            )
+            .is_err()
+        );
+        assert!(invoke(&window, "read_secret", json!({}), local).is_err());
+        assert!(
+            invoke(
+                &window,
+                "save_settings",
+                json!({"model":"remote-change", "historyEnabled":false}),
+                "https://example.invalid/"
+            )
+            .is_err()
+        );
+        assert_eq!(
+            app.state::<AppState>().store.settings().unwrap().model,
+            "test-model"
+        );
     }
 }
 
@@ -443,6 +661,11 @@ fn delete_history(state: State<'_, AppState>, id: Option<i64>) -> Result<(), Str
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("navigation-guard")
+                .on_navigation(|_, url| allowed_navigation(url, cfg!(debug_assertions)))
+                .build(),
+        )
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
