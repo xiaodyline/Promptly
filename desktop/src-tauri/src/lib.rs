@@ -363,10 +363,10 @@ pub fn run() {
                 shortcut_error: Mutex::new(None),
                 shortcut_update: Mutex::new(()),
             });
-            if app.global_shortcut().register(shortcut.as_str()).is_err() {
-                if let Ok(mut status) = app.state::<AppState>().shortcut_error.lock() {
-                    *status = Some("快捷键注册失败，请在设置中修改".into());
-                }
+            if app.global_shortcut().register(shortcut.as_str()).is_err()
+                && let Ok(mut status) = app.state::<AppState>().shortcut_error.lock()
+            {
+                *status = Some("快捷键注册失败，请在设置中修改".into());
             }
             let open =
                 tauri::menu::MenuItem::with_id(app, "open", "打开 Promptly", true, None::<&str>)?;

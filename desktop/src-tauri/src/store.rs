@@ -29,13 +29,36 @@ impl Store {
         Self::from_connection(connection)
     }
 
-    fn from_connection(connection: Connection) -> Result<Self, String> {
+    fn from_connection(mut connection: Connection) -> Result<Self, String> {
         connection.execute_batch("PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS history (
-                id INTEGER PRIMARY KEY, original TEXT NOT NULL, result TEXT NOT NULL,
+                id INTEGER PRIMARY KEY AUTOINCREMENT, original TEXT NOT NULL, result TEXT NOT NULL,
                 mode TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );").map_err(|_| "无法初始化本地数据库".to_string())?;
+        let schema: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='history'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| "无法读取历史表结构".to_string())?;
+        if !schema.to_ascii_uppercase().contains("AUTOINCREMENT") {
+            // 旧表可能复用已删除的编号；迁移后旧界面无法误更新新记录。
+            let tx = connection
+                .transaction()
+                .map_err(|_| "无法升级历史表".to_string())?;
+            tx.execute_batch("CREATE TABLE history_migrated (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, original TEXT NOT NULL, result TEXT NOT NULL,
+                    mode TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+                INSERT INTO history_migrated(id,original,result,mode,model,created_at)
+                    SELECT id,original,result,mode,model,created_at FROM history;
+                DROP TABLE history;
+                ALTER TABLE history_migrated RENAME TO history;")
+                .map_err(|_| "无法升级历史表".to_string())?;
+            tx.commit().map_err(|_| "无法升级历史表".to_string())?;
+        }
         Ok(Self(Mutex::new(connection)))
     }
 
@@ -248,5 +271,23 @@ mod tests {
         assert_eq!(settings.shortcut, "Ctrl+Alt+Q");
         assert_eq!(settings.model, "model-x");
         assert!(settings.history_enabled);
+    }
+
+    #[test]
+    fn deleted_id_is_never_reused_even_after_legacy_migration() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE history (id INTEGER PRIMARY KEY, original TEXT NOT NULL, result TEXT NOT NULL, mode TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+            INSERT INTO history(original,result,mode,model) VALUES('旧原文','旧结果','polish','model');").unwrap();
+        let store = Store::from_connection(conn).unwrap();
+        store.save_user_settings("model", true).unwrap();
+        let old = store.list_history().unwrap()[0].id;
+        store.delete_history(Some(old)).unwrap();
+        let new = store
+            .save_history("新原文", "新结果", "polish", "model")
+            .unwrap()
+            .unwrap();
+        assert_ne!(old, new);
+        store.update_history(old, "不应写入").unwrap();
+        assert_eq!(store.list_history().unwrap()[0].result, "新结果");
     }
 }
