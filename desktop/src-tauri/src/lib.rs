@@ -220,7 +220,7 @@ mod request_tests {
     fn shortcut_changes_preserve_configuration_on_failures() {
         let state = AppState {
             store: Store::open(std::path::Path::new(":memory:")).unwrap(),
-            credentials: Arc::new(credentials::WindowsCredentials),
+            credentials: Arc::new(credentials::WindowsCredentials::default()),
             requests: RequestCoordinator::default(),
             shortcut_error: Mutex::new(None),
             shortcut_update: Mutex::new(()),
@@ -987,7 +987,7 @@ pub fn run() {
             let shortcut = store.settings().map_err(std::io::Error::other)?.shortcut;
             app.manage(AppState {
                 store,
-                credentials: Arc::new(credentials::WindowsCredentials),
+                credentials: Arc::new(credentials::WindowsCredentials::default()),
                 requests: RequestCoordinator::default(),
                 shortcut_error: Mutex::new(None),
                 shortcut_update: Mutex::new(()),
