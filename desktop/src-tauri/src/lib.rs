@@ -216,8 +216,15 @@ async fn optimize(
     original: String,
     mode: String,
 ) -> Result<Delivered, String> {
+    // 请求排队期间若已被取消，就不再读取凭据或向服务端发送文本。
+    if !state.revision.is_current(ticket)? {
+        return Err("请求已取消或被新请求取代".into());
+    }
     let settings = state.store.settings()?;
     let key = credentials::read()?.ok_or("请先配置 OpenAI API Key")?;
+    if !state.revision.is_current(ticket)? {
+        return Err("请求已取消或被新请求取代".into());
+    }
     let result = model::optimize(&key, &settings.model, &original, &mode).await?;
     let (history_id, history_warning) = state
         .revision
@@ -245,7 +252,7 @@ async fn optimize(
 
 /// 显式复制用户当前选择的结果；只在操作成功后更新历史。
 #[tauri::command]
-fn copy_result(
+async fn copy_result(
     state: State<'_, AppState>,
     text: String,
     history_id: Option<i64>,
@@ -253,8 +260,16 @@ fn copy_result(
     if text.trim().is_empty() {
         return Err("没有可复制的结果".into());
     }
-    let mut clipboard = arboard::Clipboard::new().map_err(|_| "剪贴板不可用")?;
-    clipboard.set_text(&text).map_err(|_| "复制失败，请重试")?;
+    let copied_text = text.clone();
+    // 系统剪贴板可能被其他进程占用，放到后台执行，避免阻塞桌面事件循环。
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut clipboard = arboard::Clipboard::new().map_err(|_| "剪贴板不可用")?;
+        clipboard
+            .set_text(&copied_text)
+            .map_err(|_| "复制失败，请重试")
+    })
+    .await
+    .map_err(|_| "复制失败，请重试")??;
     let history_warning = history_id.and_then(|id| state.store.update_history(id, &text).err());
     Ok(CopyFeedback { history_warning })
 }

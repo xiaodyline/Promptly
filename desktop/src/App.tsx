@@ -30,6 +30,7 @@ export default function App() {
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copying, setCopying] = useState(false);
   const [notice, setNotice] = useState('');
   const [settings, setSettings] = useState<Settings>({ model: '', history_enabled: false, shortcut: 'Ctrl+Alt+Shift+P' });
   const [keyConfigured, setKeyConfigured] = useState(false);
@@ -137,8 +138,19 @@ export default function App() {
   }
 
   async function copy() {
-    try { const feedback = await invoke<{ history_warning: string | null }>('copy_result', { text: result, historyId }); setCopied(true); setNotice(feedback.history_warning ? `已复制，但${feedback.history_warning}。` : '已复制优化正文。'); }
-    catch (error) { setCopied(false); setNotice(message(error)); }
+    const version = editVersion.current;
+    setCopying(true);
+    try {
+      const feedback = await invoke<{ history_warning: string | null }>('copy_result', { text: result, historyId });
+      if (version !== editVersion.current) {
+        setCopied(false);
+        setNotice(`已复制此前的正文；当前内容已修改，请再次复制。${feedback.history_warning ? `但${feedback.history_warning}。` : ''}`);
+      } else {
+        setCopied(true);
+        setNotice(feedback.history_warning ? `已复制，但${feedback.history_warning}。` : '已复制优化正文。');
+      }
+    } catch (error) { setCopied(false); setNotice(message(error)); }
+    finally { setCopying(false); }
   }
 
   async function saveSettings() {
@@ -218,12 +230,12 @@ export default function App() {
       {section === 'workspace' && <>
         <div className="mode-row"><div><strong>优化方式</strong><p>选择适合当前内容的处理方式</p></div><div className="segmented" aria-label="优化方式"><button className={mode === 'concise' ? 'selected' : ''} onClick={() => setMode('concise')}>简洁</button><button className={mode === 'polish' ? 'selected' : ''} onClick={() => setMode('polish')}>润色</button></div></div>
         <div className="editor-grid">
-          <section className="editor-card"><div className="card-title"><div><strong>原始需求</strong><span>来源：{source}</span></div><span>{original.length} 字</span></div><textarea aria-label="原始需求" value={original} onChange={(event) => { setOriginal(event.target.value); setSource('手动输入'); }} placeholder="例如：按快捷键后润色选中的文字，并支持撤销……" /></section>
-          <section className="editor-card"><div className="card-title"><div><strong>优化结果</strong><span>{resultMode ? `由${resultMode === 'concise' ? '简洁' : '润色'}模式生成` : '生成后可继续编辑'}</span></div><button className="text-button" disabled={!result} onClick={copy}>{copied ? '已复制' : '复制'}</button></div><textarea aria-label="优化结果" value={result} onChange={(event) => { setResult(event.target.value); setCopied(false); editVersion.current++; }} placeholder="优化结果将在这里显示" />{questions.length > 0 && <div className="questions"><strong>待确认</strong>{questions.map((item, index) => <p key={index}>{item}</p>)}</div>}</section>
+          <section className="editor-card"><div className="card-title"><div><strong>原始需求</strong><span>来源：{source}</span></div><span>{original.length} 字</span></div><textarea aria-label="原始需求" value={original} readOnly={busy} onChange={(event) => { setOriginal(event.target.value); setSource('手动输入'); }} placeholder="例如：按快捷键后润色选中的文字，并支持撤销……" /></section>
+          <section className="editor-card"><div className="card-title"><div><strong>优化结果</strong><span>{resultMode ? `由${resultMode === 'concise' ? '简洁' : '润色'}模式生成` : '生成后可继续编辑'}</span></div><button className="text-button" disabled={!result || copying} onClick={copy}>{copying ? '复制中…' : copied ? '已复制' : '复制'}</button></div><textarea aria-label="优化结果" value={result} onChange={(event) => { setResult(event.target.value); setCopied(false); editVersion.current++; }} placeholder="优化结果将在这里显示" />{questions.length > 0 && <div className="questions"><strong>待确认</strong>{questions.map((item, index) => <p key={index}>{item}</p>)}</div>}</section>
         </div>
         {candidate && <div className="candidate">新结果已准备好，现有编辑不会被覆盖。<button onClick={() => applyResult(candidate.result, candidate.mode)}>使用新结果</button></div>}
         <div className="action-row"><p>{mode === 'concise' ? '删去冗余，尽量保持原有信息。' : '修正表达和明显错字，不擅自决定需求。'}</p><div>{busy && <button className="secondary" onClick={cancel}>取消</button>}<button className="primary" disabled={busy || !original.trim()} onClick={() => optimize()}>{busy ? '正在优化…' : result ? '重新生成' : '开始优化'} <span>→</span></button></div></div>
-        <div className="privacy-note">快捷键 {settings.shortcut}：选区不可读时立即使用当前剪贴板，内容可能过期。文本会发送到 OpenAI；取消无法撤回已发送内容。历史默认关闭。关闭窗口后应用驻留托盘。</div>
+        <div className="privacy-note">快捷键 {settings.shortcut}：选区不可读时立即使用当前剪贴板，内容可能过期。文本会发送到 OpenAI；取消无法撤回已发送内容。自动复制尚未启用，手动复制会覆盖剪贴板。历史默认关闭。关闭窗口后应用驻留托盘。</div>
       </>}
       {section === 'history' && <section className="panel"><div className="section-heading"><div><h2>本地历史</h2><p>历史记录保存在这台设备，删除不保证安全擦除底层残留。</p></div><button className="secondary" disabled={!history.length} onClick={() => removeHistory(null)}>清空历史</button></div>{history.length === 0 ? <div className="empty">暂无历史记录</div> : history.map((item) => <article className="history-item" key={item.id}><div><strong>{item.mode === 'concise' ? '简洁' : '润色'}</strong><span>{item.created_at} · {item.model}</span></div><p>{item.original}</p><div className="history-actions"><button onClick={() => openHistory(item)}>查看</button><button onClick={() => removeHistory(item.id)}>删除</button></div></article>)}</section>}
       {section === 'settings' && <section className="panel settings"><h2>OpenAI 连接</h2><p>使用你自己的 API Key，保存在 Windows 凭据管理器中。</p><label>API Key <span>{keyConfigured ? '已配置' : '未配置'}</span><input type="password" value={keyInput} onChange={(event) => setKeyInput(event.target.value)} placeholder="输入新的 API Key" autoComplete="off" /></label><div className="inline-actions"><button className="secondary" disabled={!keyInput.trim()} onClick={saveKey}>保存 Key</button><button className="text-button" disabled={!keyConfigured} onClick={deleteKey}>删除 Key</button></div><label>模型<input value={settings.model} onChange={(event) => setSettings({ ...settings, model: event.target.value })} placeholder="输入可用的 OpenAI 模型名称" /></label><label className="toggle"><input type="checkbox" checked={settings.history_enabled} onChange={(event) => setSettings({ ...settings, history_enabled: event.target.checked })} /> 保存本地历史记录</label><p>关闭保存不删除已有记录；本地历史未默认加密。</p><button className="primary" onClick={saveSettings}>保存设置</button><h2 className="subheading">全局快捷键</h2><label>快捷键<input value={shortcutInput} onChange={(event) => setShortcutInput(event.target.value)} placeholder="Ctrl+Alt+Shift+P" /></label><p>选区不可读时读取当前剪贴板；自动复制可能替换原剪贴板。</p><button className="secondary" onClick={saveShortcut}>保存快捷键</button></section>}

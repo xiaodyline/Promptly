@@ -183,4 +183,79 @@ describe('优化工作区', () => {
     fireEvent.change(screen.getByLabelText('优化结果'), { target: { value: '修改后的正文' } });
     expect(screen.getByRole('button', { name: '复制' })).toBeTruthy();
   });
+
+  it('手动复制返回前编辑结果，不会将新内容误标为已复制', async () => {
+    const pending = deferred<{ history_warning: null }>();
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'optimize') return Promise.resolve(result('原结果'));
+      if (command === 'copy_result') return pending.promise;
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '需求' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('原结果'));
+    fireEvent.click(screen.getByRole('button', { name: '复制' }));
+    fireEvent.change(screen.getByLabelText('优化结果'), { target: { value: '修改后的结果' } });
+    await act(async () => { pending.resolve({ history_warning: null }); });
+    expect(screen.getByRole('button', { name: '复制' })).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('请再次复制');
+  });
+
+  it('切换模式重新生成使用原文，并且复制仅包含编辑后的正文', async () => {
+    let ticket = 0;
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'begin_operation') return Promise.resolve({ ticket: ++ticket, clipboard_marker: null });
+      if (command === 'optimize') return Promise.resolve({ ...result(`第 ${ticket} 版`), questions: ['需要确认什么？'] });
+      if (command === 'copy_result') return Promise.resolve({ history_warning: null });
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '最初需求' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /重新生成/ }).hasAttribute('disabled')).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: '简洁' }));
+    fireEvent.click(screen.getByRole('button', { name: /重新生成/ }));
+    await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('第 2 版'));
+    const requests = calls.invoke.mock.calls.filter(([command]) => command === 'optimize');
+    expect(requests[1][1]).toMatchObject({ original: '最初需求', mode: 'concise' });
+    fireEvent.change(screen.getByLabelText('优化结果'), { target: { value: '编辑后的正文' } });
+    fireEvent.click(screen.getByRole('button', { name: '复制' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '已复制' })).toBeTruthy());
+    const copy = calls.invoke.mock.calls.find(([command]) => command === 'copy_result');
+    expect(copy?.[1]?.text).toBe('编辑后的正文');
+    expect(screen.getByText('需要确认什么？')).toBeTruthy();
+  });
+
+  it('模型失败保留原文，不会尝试自动复制', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => command === 'optimize' ? Promise.reject('请求超时，请重试') : fallback(command));
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '不能丢失的原文' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('请求超时'));
+    expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).value).toBe('不能丢失的原文');
+    expect(calls.invoke.mock.calls.some(([command]) => command === 'auto_copy')).toBe(false);
+  });
+
+  it('复制失败时保留正文，允许用户重试', async () => {
+    let attempts = 0;
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'optimize') return Promise.resolve(result('可重试的正文'));
+      if (command === 'copy_result') return ++attempts === 1 ? Promise.reject('剪贴板不可用') : Promise.resolve({ history_warning: null });
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '需求' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('可重试的正文'));
+    fireEvent.click(screen.getByRole('button', { name: '复制' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('剪贴板不可用'));
+    expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('可重试的正文');
+    fireEvent.click(screen.getByRole('button', { name: '复制' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '已复制' })).toBeTruthy());
+  });
 });

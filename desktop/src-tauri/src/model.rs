@@ -213,6 +213,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn throttling_and_timeout_are_reported_without_response_content() {
+        use std::io::{Read, Write};
+        for (status, delay, expected) in [
+            (429, Duration::ZERO, "请求受限"),
+            (200, Duration::from_millis(300), "请求超时"),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 8192];
+                let _ = stream.read(&mut request);
+                std::thread::sleep(delay);
+                // 客户端超时后连接可能已关闭；无需将该情况当作服务端错误。
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} TEST\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            });
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_millis(150))
+                .build()
+                .unwrap();
+            let error = optimize_at(
+                &client,
+                &format!("http://{address}"),
+                "test-key",
+                "model",
+                "test-input",
+                "polish",
+            )
+            .await
+            .unwrap_err();
+            server.join().unwrap();
+            assert!(error.contains(expected));
+            assert!(!error.contains("test-key"));
+            assert!(!error.contains("test-input"));
+        }
+    }
+
+    #[tokio::test]
     async fn mock_service_receives_only_the_current_prompt_and_returns_result() {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

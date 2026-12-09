@@ -9,6 +9,13 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 // 只验证本机合成的测试文字，不输出或持久化其他应用的真实内容。
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--hidden-provider") {
+        if let Err(error) = hidden_provider(&std::env::args().nth(2).unwrap_or_default()) {
+            eprintln!("测试控件启动失败: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--self-test") {
         for case in ["single", "multi", "empty", "password"] {
             match synthetic_probe(case) {
@@ -19,6 +26,19 @@ fn main() {
                 }
                 Err(error) => {
                     eprintln!("合成控件 {case} 测试失败: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        for case in ["single", "multi", "empty", "password"] {
+            match cross_process_probe(case) {
+                Ok(true) => println!("跨进程合成控件 {case} 测试通过"),
+                Ok(false) => {
+                    eprintln!("跨进程合成控件 {case} 测试结果不匹配");
+                    std::process::exit(1);
+                }
+                Err(error) => {
+                    eprintln!("跨进程合成控件 {case} 测试失败: {error}");
                     std::process::exit(1);
                 }
             }
@@ -40,6 +60,118 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+// 在子进程中创建不可见控件并运行消息循环，供 UIA 跨进程调用。
+fn hidden_provider(case: &str) -> windows::core::Result<()> {
+    use std::io::Write;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::LoadLibraryW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DispatchMessageW, GetMessageW, MSG, SendMessageW, TranslateMessage,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WS_POPUP,
+    };
+    use windows::core::w;
+    unsafe {
+        let _module = LoadLibraryW(w!("msftedit.dll"))?;
+        let text = if case == "multi" {
+            w!("Promptly 第一行\r\n第二行 ABC 123")
+        } else {
+            w!("Promptly 测试 ABC 123")
+        };
+        let style = WINDOW_STYLE(WS_POPUP.0 | if case == "password" { 0x20 } else { 0x04 });
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("RICHEDIT50W"),
+            text,
+            style,
+            0,
+            0,
+            300,
+            100,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        SendMessageW(
+            window,
+            0x00B1,
+            Some(WPARAM(0)),
+            Some(LPARAM(if case == "empty" { 0 } else { -1 })),
+        );
+        println!("{}", window.0 as isize);
+        let _ = std::io::stdout().flush();
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Ok(())
+    }
+}
+
+// 只连接子进程创建的句柄；超时终止子进程，不切换用户焦点或访问剪贴板。
+fn cross_process_probe(case: &str) -> Result<bool, String> {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+    use windows::Win32::Foundation::HWND;
+    let mut child = Command::new(std::env::current_exe().map_err(|_| "测试组件不可用")?)
+        .args(["--hidden-provider", case])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "无法启动测试控件")?;
+    let stdout = child.stdout.take().ok_or("无法读取测试句柄")?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(stdout).read_line(&mut line);
+        let _ = sender.send(line);
+    });
+    let result = (|| {
+        let line = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "测试控件启动超时")?;
+        let hwnd = line.trim().parse::<isize>().map_err(|_| "测试句柄无效")?;
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+                .ok()
+                .map_err(|_| "COM 初始化失败")?;
+            let checked = (|| -> windows::core::Result<bool> {
+                let automation: IUIAutomation =
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+                let element = automation.ElementFromHandle(HWND(hwnd as *mut _))?;
+                if case == "password" {
+                    return Ok(element.CurrentIsPassword()?.as_bool());
+                }
+                let pattern: IUIAutomationTextPattern =
+                    element.GetCurrentPatternAs(UIA_TextPatternId)?;
+                let ranges = pattern.GetSelection()?;
+                if ranges.Length()? != 1 {
+                    return Ok(false);
+                }
+                let text = ranges
+                    .GetElement(0)?
+                    .GetText(4096)?
+                    .to_string()
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n");
+                let expected = match case {
+                    "multi" => "Promptly 第一行\n第二行 ABC 123",
+                    "empty" => "",
+                    _ => "Promptly 测试 ABC 123",
+                };
+                Ok(text == expected)
+            })();
+            CoUninitialize();
+            checked.map_err(|error| format!("UIA 读取失败: {error}"))
+        }
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    result
 }
 
 // 创建隐藏测试控件，避免修改用户的窗口、焦点或剪贴板。
