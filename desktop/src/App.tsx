@@ -23,6 +23,8 @@ export default function App() {
   const [original, setOriginal] = useState('');
   const [source, setSource] = useState('手动输入');
   const [result, setResult] = useState('');
+  const [undoAvailable, setUndoAvailable] = useState(false);
+  const [redoAvailable, setRedoAvailable] = useState(false);
   const [questions, setQuestions] = useState<string[]>([]);
   const [mode, setMode] = useState<Mode>('polish');
   const [resultMode, setResultMode] = useState<Mode | null>(null);
@@ -42,8 +44,12 @@ export default function App() {
   const editVersion = useRef(0);
   const modeRef = useRef<Mode>(mode);
   const originalRef = useRef(original);
+  const resultRef = useRef(result);
+  const undoHistory = useRef<string[]>([]);
+  const redoHistory = useRef<string[]>([]);
   modeRef.current = mode;
   originalRef.current = original;
+  resultRef.current = result;
 
   useEffect(() => {
     void invoke<PublicSettings>('get_settings').then((data) => {
@@ -132,9 +138,38 @@ export default function App() {
   }
 
   function applyResult(value: Result, chosen: Mode) {
+    // 新生成结果是新编辑起点，避免撤销时回到另一条任务的正文。
+    resetResultHistory();
+    resultRef.current = value.optimized_text;
     setResult(value.optimized_text); setQuestions(value.questions); setResultMode(chosen);
     setHistoryId(value.history_id); setCandidate(null); setCopied(false);
     editVersion.current++;
+  }
+
+  function resetResultHistory() {
+    undoHistory.current = []; redoHistory.current = [];
+    setUndoAvailable(false); setRedoAvailable(false);
+  }
+
+  function editResult(next: string) {
+    if (next === resultRef.current) return;
+    // 限制内存中的编辑版本数量，避免大段文本的每次输入无限累积。
+    undoHistory.current = [...undoHistory.current.slice(-19), resultRef.current];
+    redoHistory.current = [];
+    setUndoAvailable(true); setRedoAvailable(false);
+    resultRef.current = next; setResult(next); setCopied(false); editVersion.current++;
+  }
+
+  function moveResultHistory(direction: 'undo' | 'redo') {
+    if (autoCopying) return;
+    const from = direction === 'undo' ? undoHistory.current : redoHistory.current;
+    const to = direction === 'undo' ? redoHistory.current : undoHistory.current;
+    const previous = from.pop();
+    if (previous === undefined) return;
+    to.push(resultRef.current);
+    if (to.length > 20) to.shift();
+    setUndoAvailable(undoHistory.current.length > 0); setRedoAvailable(redoHistory.current.length > 0);
+    resultRef.current = previous; setResult(previous); setCopied(false); editVersion.current++;
   }
 
   async function cancel() {
@@ -214,6 +249,7 @@ export default function App() {
     editVersion.current++;
     setBusy(true); setCandidate(null); setCopied(false); setNotice('');
     setOriginal(item.original); originalRef.current = item.original;
+    resetResultHistory(); resultRef.current = item.result;
     setSource('历史记录'); setResult(item.result); setResultMode(item.mode);
     setMode(item.mode); modeRef.current = item.mode;
     setHistoryId(item.id); setQuestions([]); setSection('workspace');
@@ -239,7 +275,7 @@ export default function App() {
         <div className="mode-row"><div><strong>优化方式</strong><p>选择适合当前内容的处理方式</p></div><div className="segmented" aria-label="优化方式"><button className={mode === 'concise' ? 'selected' : ''} onClick={() => setMode('concise')}>简洁</button><button className={mode === 'polish' ? 'selected' : ''} onClick={() => setMode('polish')}>润色</button></div></div>
         <div className="editor-grid">
           <section className="editor-card"><div className="card-title"><div><strong>原始需求</strong><span>来源：{source}</span></div><span>{original.length} 字</span></div><textarea aria-label="原始需求" value={original} readOnly={busy} onChange={(event) => { setOriginal(event.target.value); setSource('手动输入'); }} placeholder="例如：按快捷键后润色选中的文字，并支持撤销……" /></section>
-          <section className="editor-card"><div className="card-title"><div><strong>优化结果</strong><span>{resultMode ? `由${resultMode === 'concise' ? '简洁' : '润色'}模式生成` : '生成后可继续编辑'}</span></div><button className="text-button" disabled={!result || copying || autoCopying} onClick={copy}>{copying || autoCopying ? '复制中…' : copied ? '已复制' : '复制'}</button></div><textarea aria-label="优化结果" value={result} readOnly={autoCopying} onChange={(event) => { setResult(event.target.value); setCopied(false); editVersion.current++; }} placeholder="优化结果将在这里显示" />{questions.length > 0 && <div className="questions"><strong>待确认</strong>{questions.map((item, index) => <p key={index}>{item}</p>)}</div>}</section>
+          <section className="editor-card"><div className="card-title"><div><strong>优化结果</strong><span>{resultMode ? `由${resultMode === 'concise' ? '简洁' : '润色'}模式生成` : '生成后可继续编辑'}</span></div><div><button className="text-button" disabled={!undoAvailable || autoCopying} onClick={() => moveResultHistory('undo')}>撤销</button><button className="text-button" disabled={!redoAvailable || autoCopying} onClick={() => moveResultHistory('redo')}>重做</button><button className="text-button" disabled={!result || copying || autoCopying} onClick={copy}>{copying || autoCopying ? '复制中…' : copied ? '已复制' : '复制'}</button></div></div><textarea aria-label="优化结果" value={result} readOnly={autoCopying} onChange={(event) => editResult(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return; const key = event.key.toLowerCase(); if (key === 'z' || key === 'y') { event.preventDefault(); moveResultHistory(key === 'y' || event.shiftKey ? 'redo' : 'undo'); } }} placeholder="优化结果将在这里显示" />{questions.length > 0 && <div className="questions"><strong>待确认</strong>{questions.map((item, index) => <p key={index}>{item}</p>)}</div>}</section>
         </div>
         {candidate && <div className="candidate">新结果已准备好，现有编辑不会被覆盖。<button onClick={() => applyResult(candidate.result, candidate.mode)}>使用新结果</button></div>}
         <div className="action-row"><p>{mode === 'concise' ? '删去冗余，尽量保持原有信息。' : '修正表达和明显错字，不擅自决定需求。'}</p><div>{busy && <button className="secondary" onClick={cancel}>取消</button>}<button className="primary" disabled={busy || !original.trim()} onClick={() => optimize()}>{busy ? '正在优化…' : result ? '重新生成' : '开始优化'} <span>→</span></button></div></div>

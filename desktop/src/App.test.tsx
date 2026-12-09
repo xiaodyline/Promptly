@@ -469,6 +469,33 @@ describe('优化工作区', () => {
     expect(screen.getByText('需要确认什么？')).toBeTruthy();
   });
 
+  it('结果编辑支持按钮及键盘撤销和重做，新结果清除旧编辑历史', async () => {
+    let count = 0;
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => command === 'optimize' ? Promise.resolve(result(++count === 1 ? '生成原稿' : '新的生成结果')) : fallback(command));
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '原始需求' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    const editor = screen.getByLabelText('优化结果') as HTMLTextAreaElement;
+    await waitFor(() => expect(editor.value).toBe('生成原稿'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /重新生成/ }).hasAttribute('disabled')).toBe(false));
+    fireEvent.change(editor, { target: { value: '第一次编辑' } });
+    fireEvent.change(editor, { target: { value: '第二次编辑' } });
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    expect(editor.value).toBe('第一次编辑');
+    fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
+    expect(editor.value).toBe('生成原稿');
+    fireEvent.keyDown(editor, { key: 'y', ctrlKey: true });
+    expect(editor.value).toBe('第一次编辑');
+    fireEvent.change(editor, { target: { value: '新的编辑' } });
+    expect(screen.getByRole('button', { name: '重做' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /重新生成/ }));
+    await waitFor(() => expect(editor.value).toBe('新的生成结果'));
+    expect(screen.getByRole('button', { name: '撤销' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
+    expect(editor.value).toBe('新的生成结果');
+  });
+
   it.each([
     'API Key 无效或没有模型访问权限',
     '请求受限或账户额度不足，请稍后重试并检查账户',
