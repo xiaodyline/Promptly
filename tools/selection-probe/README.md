@@ -14,7 +14,11 @@ New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
 
 本机自带的 .NET Framework 和上述程序集可用；其他 Windows 环境需要先确认这些文件存在。
 
-当前开发机记录：Windows build `10.0.22000`、Codex App `26.1201.5006.0`（x64）。第一次手动测试时，倒计时结束后的前台是 Windows Terminal，并非 Codex App；其 UI Automation 选区读取发生 `AccessViolationException`，不能据此判断 Codex App 的选区兼容性。当前版本将读取放入有超时的子进程，并在检测到终端位于前台时直接停止；自检通过，但尚未取得 Codex App 的实测结果。
+当前开发机记录：Windows build `10.0.22000`、Codex App `26.1201.5006.0`（x64）。第一次手动测试时前台是 Windows Terminal，并非 Codex App；该控件读取选区时发生 `AccessViolationException`。第二次用户确认前台为 `ChatGPT`，受保护字段为 `False`、焦点属于前台窗口、`TextPattern` 可用，但选区读取子进程退出码为 `-1073741819`（访问冲突），未读取剪贴板。该单次观察表明直接读取尚不可靠，不能证明此 API 或 Codex 一定不支持其他实现；多行、空选区、焦点变化和密码控件仍未完成 Codex 实测。
+
+记事本 `11.2609.11.0` 使用新建测试文件选中单行后，探针同样检测到非受保护字段、焦点属于前台窗口且支持 `TextPattern`，但读取子进程以 `-1073741819` 退出。由于 Codex 和记事本均通过同一 .NET Framework 探针访问，现象不能单独归因于目标应用，需对其他实现单独验证。使用 Windows Forms 从当前剪贴板读取已写入的测试字符串并做内存比较，结果一致；此次只覆盖纯文本读取，未覆盖并发、延迟渲染或剪贴板恢复。进行该测试时辅助代码加载失败，写入的测试文本未能自动恢复原有剪贴板内容；后续测试不得以覆盖用户现有剪贴板的方式进行。
+
+另用 Rust 原生 Windows API 在本进程创建的隐藏 RichEdit 控件上测试，单行中文、多行、空选区和密码属性检查均通过。该测试不涉及用户桌面、焦点或剪贴板，不代表 Codex 或记事本的原生读取已经通过。测试代码位于 `tools/native-selection-probe`，可执行 `cargo run -- --self-test` 复现。
 
 ## 单行和剪贴板兜底
 

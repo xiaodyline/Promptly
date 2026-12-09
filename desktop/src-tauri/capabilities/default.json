@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主窗口基础权限；系统能力仅通过限定的 Rust 命令暴露。",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}
