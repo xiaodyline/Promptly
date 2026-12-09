@@ -75,90 +75,145 @@ pub fn worker_main() -> bool {
     true
 }
 
-/// 先验证目标和密码属性，再隔离读取选区；仅能确认目标身份时使用剪贴板兜底。
+// 采集流程与系统调用分开，便于在不访问用户剪贴板的情况下验证失败和竞态分支。
+trait CapturePlatform {
+    fn foreground(&mut self) -> isize;
+    fn inspect(&mut self, hwnd: isize, selection: bool) -> Option<WorkerResult>;
+    fn clipboard_snapshot(&mut self) -> Option<Marker>;
+    fn clipboard_read(&mut self, track_marker: bool) -> Result<(String, Option<Marker>), String>;
+}
+
+struct WindowsPlatform;
+
+impl CapturePlatform for WindowsPlatform {
+    fn foreground(&mut self) -> isize {
+        foreground_window()
+    }
+    fn inspect(&mut self, hwnd: isize, selection: bool) -> Option<WorkerResult> {
+        run_worker(hwnd, selection)
+    }
+    fn clipboard_snapshot(&mut self) -> Option<Marker> {
+        clipboard::snapshot()
+    }
+    fn clipboard_read(&mut self, track_marker: bool) -> Result<(String, Option<Marker>), String> {
+        clipboard::read(track_marker)
+    }
+}
+
+/// 先尝试读取原目标选区；不确定时使用预先复制的文本，已识别的受保护控件除外。
 pub fn capture<F: Fn() -> bool>(
     hwnd: isize,
     initial_sequence: Option<u32>,
     track_clipboard: bool,
     canceled: F,
 ) -> Result<Captured, String> {
-    if hwnd == 0 || foreground_window() != hwnd {
-        return Err("无法确认当前目标窗口".into());
-    }
-    let initial = run_worker(hwnd, false).ok_or("无法确认输入控件；请使用手动工作区")?;
-    if canceled() {
-        return Err("捕获已取消".into());
-    }
-    if initial.status == "protected" {
-        return Err("受保护的输入框不支持读取".into());
-    }
-    if initial.status != "ready" || initial.identity.is_empty() {
-        return Err("无法确认输入控件；请使用手动工作区".into());
-    }
-    let selection = run_worker(hwnd, true);
-    if canceled() {
-        return Err("捕获已取消".into());
-    }
-    if let Some(ref result) = selection {
-        if result.status == "protected" {
-            return Err("受保护的输入框不支持读取".into());
-        }
-        if result.status != "unavailable" && result.identity != initial.identity {
-            return Err("焦点已变化，请重试".into());
-        }
-        if result.status == "selected" {
-            let text = result.text.clone().ok_or("无法读取选区")?;
-            let final_check = run_worker(hwnd, false).ok_or("无法重新确认输入控件")?;
-            if canceled() {
-                return Err("捕获已取消".into());
+    capture_with(
+        &mut WindowsPlatform,
+        hwnd,
+        initial_sequence,
+        track_clipboard,
+        canceled,
+    )
+}
+
+// 在每次可能阻塞的系统调用后检查取消；不把未知焦点或超时误认成选区。
+fn capture_with<P: CapturePlatform, F: Fn() -> bool>(
+    platform: &mut P,
+    hwnd: isize,
+    initial_sequence: Option<u32>,
+    track_clipboard: bool,
+    canceled: F,
+) -> Result<Captured, String> {
+    let initial = if hwnd != 0 && platform.foreground() == hwnd {
+        platform.inspect(hwnd, false)
+    } else {
+        None
+    };
+    ensure_not_canceled(&canceled)?;
+    reject_protected(initial.as_ref())?;
+
+    if let Some(initial) =
+        initial.filter(|item| item.status == "ready" && !item.identity.is_empty())
+    {
+        let selection = platform.inspect(hwnd, true);
+        ensure_not_canceled(&canceled)?;
+        reject_protected(selection.as_ref())?;
+        if let Some(result) = selection.filter(|item| item.identity == initial.identity) {
+            if result.status == "too_long" {
+                return Err("选区过长，请分段处理或使用手动工作区".into());
             }
-            if !same_safe_target(&initial, &final_check) || foreground_window() != hwnd {
-                return Err("焦点或输入控件已变化，请重试".into());
+            if result.status == "selected" {
+                let final_check = platform.inspect(hwnd, false);
+                ensure_not_canceled(&canceled)?;
+                reject_protected(final_check.as_ref())?;
+                if final_check
+                    .as_ref()
+                    .is_some_and(|item| same_safe_target(&initial, item))
+                    && platform.foreground() == hwnd
+                    && let Some(text) = result.text.filter(|value| !value.trim().is_empty())
+                {
+                    let marker = track_clipboard
+                        .then(|| platform.clipboard_snapshot())
+                        .flatten()
+                        .filter(|marker| marker.matches_sequence(initial_sequence));
+                    ensure_not_canceled(&canceled)?;
+                    return Ok(Captured {
+                        text,
+                        source: "选区".into(),
+                        clipboard_marker: marker,
+                    });
+                }
             }
-            let marker = track_clipboard
-                .then(clipboard::snapshot)
-                .flatten()
-                .filter(|marker| marker.matches_sequence(initial_sequence));
-            return Ok(Captured {
-                text,
-                source: "选区".into(),
-                clipboard_marker: marker,
-            });
-        }
-        if result.status == "too_long" {
-            return Err("选区过长，请分段处理或使用手动工作区".into());
         }
     }
-    // 读取失败可能是子进程崩溃；重新检查同一控件和密码属性后才允许兜底。
-    let recheck = run_worker(hwnd, false).ok_or("无法重新确认输入控件；请使用手动工作区")?;
-    if canceled() {
-        return Err("捕获已取消".into());
-    }
-    if !same_safe_target(&initial, &recheck) || foreground_window() != hwnd {
-        return Err("焦点或输入控件已变化，请重试".into());
-    }
-    let (text, marker) = clipboard::read(track_clipboard)?;
-    if canceled() {
-        return Err("捕获已取消".into());
-    }
+
+    // 未知目标也按已批准的兜底流程使用剪贴板；只能阻止明确识别出的受保护控件。
+    check_current_protection(platform, &canceled)?;
+    let (text, marker) = platform.clipboard_read(track_clipboard)?;
+    ensure_not_canceled(&canceled)?;
     if text.trim().is_empty() {
         return Err("剪贴板为空，请先复制文字".into());
     }
     if text.len() > MAX_TEXT {
         return Err("剪贴板内容过长，请分段处理".into());
     }
-    let final_check = run_worker(hwnd, false).ok_or("无法重新确认输入控件")?;
-    if canceled() {
-        return Err("捕获已取消".into());
-    }
-    if !same_safe_target(&initial, &final_check) || foreground_window() != hwnd {
-        return Err("焦点或输入控件已变化，请重试".into());
-    }
+    check_current_protection(platform, &canceled)?;
     Ok(Captured {
         text,
         source: "剪贴板".into(),
         clipboard_marker: marker,
     })
+}
+
+fn ensure_not_canceled(canceled: &impl Fn() -> bool) -> Result<(), String> {
+    if canceled() {
+        Err("捕获已取消".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn reject_protected(result: Option<&WorkerResult>) -> Result<(), String> {
+    if result.is_some_and(|item| item.status == "protected") {
+        Err("受保护的输入框不支持读取".into())
+    } else {
+        Ok(())
+    }
+}
+
+// 在读取前后检查当时可识别的受保护控件；未知状态不冒充安全判断。
+fn check_current_protection<P: CapturePlatform>(
+    platform: &mut P,
+    canceled: &impl Fn() -> bool,
+) -> Result<(), String> {
+    let current = platform.foreground();
+    let result = if current != 0 {
+        platform.inspect(current, false)
+    } else {
+        None
+    };
+    ensure_not_canceled(canceled)?;
+    reject_protected(result.as_ref())
 }
 
 // 两次检查均明确非受保护且运行时标识一致，才允许继续处理。
@@ -337,6 +392,7 @@ fn inspect(hwnd: isize, selection: bool) -> windows::core::Result<WorkerResult> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
     fn target(status: &str, identity: &[i32]) -> WorkerResult {
         WorkerResult {
@@ -357,5 +413,163 @@ mod tests {
             &target("ready", &[]),
             &target("ready", &[])
         ));
+    }
+
+    struct FakePlatform {
+        foregrounds: VecDeque<isize>,
+        inspections: VecDeque<(isize, bool, Option<WorkerResult>)>,
+        clipboard: Result<String, String>,
+        reads: usize,
+        cancel_on_read: Option<Rc<Cell<bool>>>,
+    }
+
+    impl FakePlatform {
+        fn new(
+            foregrounds: &[isize],
+            inspections: Vec<(isize, bool, Option<WorkerResult>)>,
+        ) -> Self {
+            Self {
+                foregrounds: foregrounds.iter().copied().collect(),
+                inspections: inspections.into(),
+                clipboard: Ok("预先复制的原文\n第二行".into()),
+                reads: 0,
+                cancel_on_read: None,
+            }
+        }
+    }
+
+    impl CapturePlatform for FakePlatform {
+        fn foreground(&mut self) -> isize {
+            self.foregrounds.pop_front().expect("未模拟的前台窗口读取")
+        }
+        fn inspect(&mut self, hwnd: isize, selection: bool) -> Option<WorkerResult> {
+            let (expected_hwnd, expected_selection, result) =
+                self.inspections.pop_front().expect("未模拟的控件检查");
+            assert_eq!((hwnd, selection), (expected_hwnd, expected_selection));
+            result
+        }
+        fn clipboard_snapshot(&mut self) -> Option<Marker> {
+            panic!("此测试不应读取剪贴板基准")
+        }
+        fn clipboard_read(
+            &mut self,
+            track_marker: bool,
+        ) -> Result<(String, Option<Marker>), String> {
+            assert!(!track_marker);
+            self.reads += 1;
+            if let Some(cancel) = &self.cancel_on_read {
+                cancel.set(true);
+            }
+            self.clipboard.clone().map(|text| (text, None))
+        }
+    }
+
+    fn ready(hwnd: isize) -> (isize, bool, Option<WorkerResult>) {
+        (hwnd, false, Some(target("ready", &[1, 2])))
+    }
+
+    #[test]
+    fn valid_selection_is_used_without_reading_clipboard() {
+        let mut selected = target("selected", &[1, 2]);
+        selected.text = Some("中文选区\n第二行".into());
+        let mut platform =
+            FakePlatform::new(&[7, 7], vec![ready(7), (7, true, Some(selected)), ready(7)]);
+        let captured = capture_with(&mut platform, 7, None, false, || false).unwrap();
+        assert_eq!(captured.source, "选区");
+        assert_eq!(captured.text, "中文选区\n第二行");
+        assert_eq!(platform.reads, 0);
+    }
+
+    #[test]
+    fn unknown_target_or_timed_out_selection_uses_clipboard() {
+        let mut unknown = FakePlatform::new(&[0, 0, 0], vec![]);
+        let captured = capture_with(&mut unknown, 7, None, false, || false).unwrap();
+        assert_eq!(captured.source, "剪贴板");
+        assert_eq!(captured.text, "预先复制的原文\n第二行");
+        assert_eq!(unknown.reads, 1);
+
+        let mut timed_out = FakePlatform::new(
+            &[7, 7, 7],
+            vec![ready(7), (7, true, None), ready(7), ready(7)],
+        );
+        let captured = capture_with(&mut timed_out, 7, None, false, || false).unwrap();
+        assert_eq!(captured.source, "剪贴板");
+        assert_eq!(timed_out.reads, 1);
+
+        for status in ["empty", "unsupported"] {
+            let mut platform = FakePlatform::new(
+                &[7, 7, 7],
+                vec![
+                    ready(7),
+                    (7, true, Some(target(status, &[1, 2]))),
+                    ready(7),
+                    ready(7),
+                ],
+            );
+            let captured = capture_with(&mut platform, 7, None, false, || false).unwrap();
+            assert_eq!(captured.source, "剪贴板");
+            assert_eq!(platform.reads, 1);
+        }
+    }
+
+    #[test]
+    fn changed_focus_never_uses_previous_selection() {
+        let mut selected = target("selected", &[1, 2]);
+        selected.text = Some("不再可信的选区".into());
+        let mut platform = FakePlatform::new(
+            &[7, 8, 8],
+            vec![
+                ready(7),
+                (7, true, Some(selected)),
+                (7, false, None),
+                ready(8),
+                ready(8),
+            ],
+        );
+        let captured = capture_with(&mut platform, 7, None, false, || false).unwrap();
+        assert_eq!(captured.source, "剪贴板");
+        assert_eq!(captured.text, "预先复制的原文\n第二行");
+    }
+
+    #[test]
+    fn identified_protected_control_never_reads_clipboard() {
+        let mut initial = FakePlatform::new(&[7], vec![(7, false, Some(target("protected", &[])))]);
+        assert!(capture_with(&mut initial, 7, None, false, || false).is_err());
+        assert_eq!(initial.reads, 0);
+
+        let mut changed =
+            FakePlatform::new(&[8, 8], vec![(8, false, Some(target("protected", &[])))]);
+        assert!(capture_with(&mut changed, 7, None, false, || false).is_err());
+        assert_eq!(changed.reads, 0);
+    }
+
+    #[test]
+    fn protected_control_identified_during_fallback_prevents_delivery() {
+        let mut platform = FakePlatform::new(
+            &[7, 7, 8],
+            vec![
+                ready(7),
+                (7, true, None),
+                ready(7),
+                (8, false, Some(target("protected", &[]))),
+            ],
+        );
+        assert!(capture_with(&mut platform, 7, None, false, || false).is_err());
+        // 读取时尚未识别到新焦点；识别后不能把文本交给后续请求。
+        assert_eq!(platform.reads, 1);
+    }
+
+    #[test]
+    fn unreadable_empty_or_canceled_clipboard_does_not_return_input() {
+        for value in [Ok("  \n".into()), Err("剪贴板没有文本".into())] {
+            let mut platform = FakePlatform::new(&[0, 0], vec![]);
+            platform.clipboard = value;
+            assert!(capture_with(&mut platform, 7, None, false, || false).is_err());
+        }
+        let canceled = Rc::new(Cell::new(false));
+        let mut platform = FakePlatform::new(&[0, 0], vec![]);
+        platform.cancel_on_read = Some(canceled.clone());
+        assert!(capture_with(&mut platform, 7, None, false, || canceled.get()).is_err());
+        assert_eq!(platform.reads, 1);
     }
 }
