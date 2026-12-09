@@ -26,4 +26,6 @@ Windows 集成测试通过独立登录会话创建新窗口站，并验证其与
 
 环境、测试方法、观察和剩余竞争限制见 [Windows 剪贴板验证记录](evaluation/windows-clipboard.md)。
 
+另可运行 `./scripts/test-isolated-clipboard.ps1 -Notepad`，在独立桌面验证经典记事本与 Promptly 剪贴板子进程的衔接；版本与限制见 [经典记事本验证记录](evaluation/windows-notepad.md)。
+
 设置和历史由系统应用数据目录下的 SQLite 数据库存放；API Key 由 Windows 凭据管理器单独存放。当前尚未验证安装程序升级或卸载时的数据保留行为；如需删除，可在应用内删除历史和 Key。数据库删除不等于安全擦除。

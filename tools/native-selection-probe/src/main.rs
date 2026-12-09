@@ -7,8 +7,18 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
+mod isolated_notepad;
+mod isolated_worker;
+
 // 只验证本机合成的测试文字，不输出或持久化其他应用的真实内容。
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--isolated-notepad") {
+        if let Err(error) = isolated_notepad::run() {
+            eprintln!("隔离记事本测试失败：{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--hidden-provider") {
         if let Err(error) = hidden_provider(&std::env::args().nth(2).unwrap_or_default()) {
             eprintln!("测试控件启动失败: {error}");

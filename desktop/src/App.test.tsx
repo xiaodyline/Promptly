@@ -136,6 +136,35 @@ describe('优化工作区', () => {
     expect(calls.invoke.mock.calls.some(([command, args]) => command === 'begin_operation' && args?.captureTicket === 5 && args?.clipboardMarker === marker)).toBe(true);
   });
 
+  it('剪贴板兜底展示原文、来源和取消，并将原文作为唯一请求输入', async () => {
+    let receive: (() => Promise<void>) | undefined;
+    let polls = 0;
+    const pending = deferred<ReturnType<typeof result>>();
+    const text = '预先复制的中文\n第二行';
+    const marker = { sequence: 8, owner: 'owner', formats: [13], digest: 'snapshot-hash' };
+    calls.listen.mockImplementation((event: string, handler: () => Promise<void>) => {
+      if (event === 'promptly-capture') receive = handler;
+      return Promise.resolve(() => {});
+    });
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'take_capture') return Promise.resolve(++polls === 1 ? null : { text, source: '剪贴板', clipboard_marker: marker, ticket: 5 });
+      if (command === 'optimize') return pending.promise;
+      return fallback(command);
+    });
+    render(<App />);
+    await waitFor(() => expect(polls).toBe(1));
+    await act(async () => { await receive!(); });
+    await waitFor(() => expect(screen.getByRole('button', { name: '取消' })).toBeTruthy());
+    expect(screen.getByText('来源：剪贴板')).toBeTruthy();
+    expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).value).toBe(text);
+    expect(calls.invoke.mock.calls.find(([command]) => command === 'optimize')?.[1]?.original).toBe(text);
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await act(async () => { pending.resolve(result('取消后不能展示')); });
+    expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('');
+    expect(calls.invoke.mock.calls.some(([command]) => command === 'auto_copy')).toBe(false);
+  });
+
   it('手动开始新请求后，迟到的快捷键采集不会覆盖原文', async () => {
     let receive: (() => Promise<void>) | undefined;
     const capture = deferred<{ text: string; source: string; clipboard_marker: null; ticket: number }>();
