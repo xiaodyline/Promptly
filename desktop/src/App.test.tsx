@@ -320,6 +320,19 @@ describe('优化工作区', () => {
     expect(input.type).toBe('password');
   });
 
+  it('安全存储拒绝时显示失败并清空本次提交的密钥', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => command === 'save_key' ? Promise.reject('无法安全保存 API Key') : fallback(command));
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: /设置/ }));
+    const input = screen.getByPlaceholderText('输入新的 API Key') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'synthetic-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存 Key' }));
+    await waitFor(() => expect(input.value).toBe(''));
+    expect(screen.getByRole('status').textContent).toContain('无法安全保存 API Key');
+    expect(screen.getByRole('status').textContent).not.toContain('synthetic-secret');
+  });
+
   it('只有自动复制成功才显示已复制，编辑后清除状态', async () => {
     const marker = { sequence: 5, owner: '1a', formats: [13], digest: 'example-hash' };
     calls.invoke.mockImplementation((command: string) => {

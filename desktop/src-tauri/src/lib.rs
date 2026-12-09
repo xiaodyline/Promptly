@@ -8,7 +8,7 @@ mod store;
 use generation::GenerationGate;
 use serde::Serialize;
 use std::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 use store::{HistoryItem, Settings, Store};
@@ -38,6 +38,7 @@ pub fn run_worker() -> bool {
 
 struct AppState {
     store: Store,
+    credentials: Arc<dyn credentials::CredentialStore>,
     requests: RequestCoordinator,
     shortcut_error: Mutex<Option<String>>,
     shortcut_update: Mutex<()>,
@@ -188,12 +189,49 @@ mod request_tests {
 mod ipc_tests {
     use super::*;
     use serde_json::{Value, json};
+    use std::sync::atomic::AtomicBool;
     use tauri::{
         WebviewUrl, WebviewWindow, WebviewWindowBuilder,
         ipc::{CallbackFn, InvokeBody},
         test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
         webview::InvokeRequest,
     };
+
+    #[derive(Default)]
+    struct FakeCredentials {
+        value: Mutex<Option<String>>,
+        fail_read: AtomicBool,
+        fail_write: AtomicBool,
+        fail_delete: AtomicBool,
+    }
+
+    impl credentials::CredentialStore for FakeCredentials {
+        fn save(&self, key: &str) -> Result<(), String> {
+            if key.trim().is_empty() {
+                return Err("请输入 API Key".into());
+            }
+            if self.fail_write.load(Ordering::SeqCst) {
+                return Err("无法安全保存 API Key".into());
+            }
+            *self.value.lock().unwrap() = Some(key.trim().into());
+            Ok(())
+        }
+
+        fn read(&self) -> Result<Option<String>, String> {
+            if self.fail_read.load(Ordering::SeqCst) {
+                return Err("无法读取安全存储中的 API Key".into());
+            }
+            Ok(self.value.lock().unwrap().clone())
+        }
+
+        fn delete(&self) -> Result<(), String> {
+            if self.fail_delete.load(Ordering::SeqCst) {
+                return Err("无法删除 API Key".into());
+            }
+            *self.value.lock().unwrap() = None;
+            Ok(())
+        }
+    }
 
     fn invoke(
         window: &WebviewWindow<MockRuntime>,
@@ -270,8 +308,10 @@ mod ipc_tests {
             }
         }
         let _cleanup = Cleanup(path.clone());
+        let credentials = Arc::new(FakeCredentials::default());
         let state = AppState {
             store: Store::open(&path).unwrap(),
+            credentials: credentials.clone(),
             requests: RequestCoordinator::default(),
             shortcut_error: Mutex::new(None),
             shortcut_update: Mutex::new(()),
@@ -287,7 +327,9 @@ mod ipc_tests {
                 optimize,
                 auto_copy,
                 copy_result,
-                save_key
+                save_key,
+                delete_key,
+                get_settings
             ])
             .build(tauri::generate_context!())
             .unwrap();
@@ -360,6 +402,72 @@ mod ipc_tests {
             .is_err()
         );
         assert!(invoke(&window, "save_key", json!({"key":""}), local).is_err());
+        // 仅使用合成密钥，检查 IPC 返回值和普通数据库不泄露密钥。
+        let secret = "synthetic-secret-for-ipc-test";
+        invoke(&window, "save_key", json!({"key":secret}), local).unwrap();
+        let public = invoke(&window, "get_settings", json!({}), local).unwrap();
+        assert_eq!(public["key_configured"], true);
+        assert!(!public.to_string().contains(secret));
+        assert!(
+            !std::fs::read(&path)
+                .unwrap()
+                .windows(secret.len())
+                .any(|w| w == secret.as_bytes())
+        );
+        invoke(
+            &window,
+            "save_key",
+            json!({"key":"updated-synthetic-key"}),
+            local,
+        )
+        .unwrap();
+        assert_eq!(
+            credentials.value.lock().unwrap().as_deref(),
+            Some("updated-synthetic-key")
+        );
+        credentials.fail_write.store(true, Ordering::SeqCst);
+        let error = invoke(&window, "save_key", json!({"key":secret}), local).unwrap_err();
+        assert!(!error.to_string().contains(secret));
+        assert_eq!(
+            credentials.value.lock().unwrap().as_deref(),
+            Some("updated-synthetic-key")
+        );
+        credentials.fail_write.store(false, Ordering::SeqCst);
+        credentials.fail_read.store(true, Ordering::SeqCst);
+        assert!(invoke(&window, "get_settings", json!({}), local).is_err());
+        credentials.fail_read.store(false, Ordering::SeqCst);
+        credentials.fail_delete.store(true, Ordering::SeqCst);
+        assert!(invoke(&window, "delete_key", json!({}), local).is_err());
+        assert!(credentials.value.lock().unwrap().is_some());
+        credentials.fail_delete.store(false, Ordering::SeqCst);
+        invoke(&window, "delete_key", json!({}), local).unwrap();
+        assert_eq!(
+            invoke(&window, "get_settings", json!({}), local).unwrap()["key_configured"],
+            false
+        );
+        // 使用有效票据验证缺少 Key 或模型时在发送网络请求前失败。
+        let (valid_ticket, _) = app.state::<AppState>().requests.advance().unwrap();
+        let arguments = json!({"ticket":valid_ticket,"original":"合成原文","mode":"polish"});
+        let error = invoke(&window, "optimize", arguments.clone(), local).unwrap_err();
+        assert!(error.to_string().contains("请先配置 OpenAI API Key"));
+        invoke(&window, "save_key", json!({"key":secret}), local).unwrap();
+        invoke(
+            &window,
+            "save_settings",
+            json!({"model":"", "historyEnabled":true}),
+            local,
+        )
+        .unwrap();
+        let error = invoke(&window, "optimize", arguments, local).unwrap_err();
+        assert!(error.to_string().contains("请先在设置中选择模型"));
+        // 保持后续远程来源校验使用的既有配置。
+        invoke(
+            &window,
+            "save_settings",
+            json!({"model":"test-model", "historyEnabled":true}),
+            local,
+        )
+        .unwrap();
         assert!(
             invoke(
                 &window,
@@ -417,7 +525,7 @@ struct OperationStart {
 fn get_settings(state: State<'_, AppState>) -> Result<PublicSettings, String> {
     Ok(PublicSettings {
         settings: state.store.settings()?,
-        key_configured: credentials::read()?.is_some(),
+        key_configured: state.credentials.read()?.is_some(),
         shortcut_error: state
             .shortcut_error
             .lock()
@@ -507,14 +615,14 @@ fn save_settings(
 
 /// 将用户刚输入的密钥送入系统凭据存储。
 #[tauri::command]
-fn save_key(key: String) -> Result<(), String> {
-    credentials::save(&key)
+fn save_key(state: State<'_, AppState>, key: String) -> Result<(), String> {
+    state.credentials.save(&key)
 }
 
 /// 删除本应用保存的密钥。
 #[tauri::command]
-fn delete_key() -> Result<(), String> {
-    credentials::delete()
+fn delete_key(state: State<'_, AppState>) -> Result<(), String> {
+    state.credentials.delete()
 }
 
 /// 为新请求分配版本号；原有请求随后返回时不得保存结果。
@@ -573,7 +681,7 @@ async fn optimize(
         return Err("请求已取消或被新请求取代".into());
     }
     let settings = state.store.settings()?;
-    let key = credentials::read()?.ok_or("请先配置 OpenAI API Key")?;
+    let key = state.credentials.read()?.ok_or("请先配置 OpenAI API Key")?;
     if !state.requests.revision.is_current(ticket)? {
         return Err("请求已取消或被新请求取代".into());
     }
@@ -710,6 +818,7 @@ pub fn run() {
             let shortcut = store.settings().map_err(std::io::Error::other)?.shortcut;
             app.manage(AppState {
                 store,
+                credentials: Arc::new(credentials::WindowsCredentials),
                 requests: RequestCoordinator::default(),
                 shortcut_error: Mutex::new(None),
                 shortcut_update: Mutex::new(()),

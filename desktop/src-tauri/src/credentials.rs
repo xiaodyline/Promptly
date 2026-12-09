@@ -1,6 +1,30 @@
 const SERVICE: &str = "Promptly.OpenAI";
 const ACCOUNT: &str = "api-key";
 
+/// 凭据访问边界；测试可模拟系统拒绝，而无需读取或更改用户的真实 Key。
+pub trait CredentialStore: Send + Sync {
+    fn save(&self, key: &str) -> Result<(), String>;
+    fn read(&self) -> Result<Option<String>, String>;
+    fn delete(&self) -> Result<(), String>;
+}
+
+/// 使用当前 Windows 用户的系统凭据存储。
+pub struct WindowsCredentials;
+
+impl CredentialStore for WindowsCredentials {
+    fn save(&self, key: &str) -> Result<(), String> {
+        save(key)
+    }
+
+    fn read(&self) -> Result<Option<String>, String> {
+        read()
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        delete()
+    }
+}
+
 /// 将用户提供的 Key 保存到 Windows 凭据管理器，失败时不回退明文。
 pub fn save(key: &str) -> Result<(), String> {
     if key.trim().is_empty() {

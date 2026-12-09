@@ -19,6 +19,8 @@ Windows 本地提示词优化工作区，使用 React、TypeScript、Tauri 2 和
 
 `cargo test --manifest-path src-tauri/Cargo.toml ipc_tests` 使用 Tauri 模拟运行时和项目配置，检查本地 IPC 参数、过期票据、远程来源和未注册命令；导航源判断有独立测试。模拟运行时不会启动真实 WebView，真实窗口的导航及生命周期仍需桌面验收。
 
+凭据测试使用临时 Windows 凭据项和合成值，检查跨进程读取、更新和删除；IPC 测试注入存储拒绝、读取及删除失败，并检查公开设置与数据库不包含测试密钥。缺少 Key 或模型时测试确认不会进入网络发送。实际应用重启及真实 API 调用仍需单独验收。
+
 ## 使用与数据
 
 在设置中保存自己的 OpenAI API Key 和模型名称。Key 交给 Windows 凭据管理器，普通数据库和日志不保存明文；所用库采用 `CRED_PERSIST_ENTERPRISE`，若 Windows 账户启用凭据漫游，Key 可能随同一账户出现在其他设备（[Windows 凭据持久化说明](https://learn.microsoft.com/windows/win32/api/wincred/ns-wincred-credentialw)）。优化请求发送到 OpenAI，取消不能撤回已发送内容。本地历史默认关闭，可手动开启、删除和清空；未启用数据库加密，删除不承诺安全擦除。
