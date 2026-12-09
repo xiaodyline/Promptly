@@ -39,6 +39,7 @@ describe('优化工作区', () => {
     expect(privacy).toContain('内容可能过期');
     expect(privacy).toContain('可能立即发送到 OpenAI');
     expect(privacy).toContain('取消无法撤回');
+    expect(privacy).toContain('OpenAI 可能按其 API 数据政策保留部分内容');
     expect(privacy).toContain('自动复制并覆盖剪贴板');
     expect(privacy).toContain('历史默认关闭');
     expect(calls.invoke.mock.calls.some(([command]) => command === 'optimize')).toBe(false);
