@@ -399,6 +399,7 @@ mod ipc_tests {
             .invoke_handler(tauri::generate_handler![
                 save_settings,
                 list_history,
+                delete_history,
                 take_capture,
                 begin_operation,
                 cancel_operation,
@@ -463,7 +464,20 @@ mod ipc_tests {
             invoke(&window, "list_history", json!({}), local).unwrap()[0]["result"],
             "编辑后"
         );
-        app.state::<AppState>().store.delete_history(None).unwrap();
+        invoke(&window, "delete_history", json!({"id":history_id}), local).unwrap();
+        assert_eq!(
+            invoke(&window, "list_history", json!({}), local).unwrap(),
+            json!([])
+        );
+        app.state::<AppState>()
+            .store
+            .save_history("另一条原文", "另一条结果", "concise", "test-model")
+            .unwrap();
+        invoke(&window, "delete_history", json!({"id":null}), local).unwrap();
+        assert_eq!(
+            invoke(&window, "list_history", json!({}), local).unwrap(),
+            json!([])
+        );
         let (ticket, revision) = app.state::<AppState>().requests.advance().unwrap();
         assert!(app.state::<AppState>().requests.publish(
             revision,
