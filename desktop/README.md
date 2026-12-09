@@ -31,6 +31,8 @@ Windows 本地提示词优化工作区，使用 React、TypeScript、Tauri 2 和
 
 请求设置 `store: false`，但这不代表服务端零保留；具体适用范围以 [OpenAI API 数据控制说明](https://developers.openai.com/api/docs/guides/your-data)和账户配置为准。
 
+Responses 请求使用 [Structured Outputs 的 `text.format` 格式](https://developers.openai.com/api/docs/guides/structured-outputs)，只发送本次原文和编辑指令，不接续会话或提供执行工具。认证、限流、超时、拒答、截断和无效结果等路径通过本地模拟服务与界面测试；真实 API 调用和两种模式的语义质量尚未验证。
+
 全局快捷键尝试通过隔离进程读取选区；读取失败、焦点变化或目标无法确认时，使用用户预先复制的剪贴板文本作为兜底，并明确标记来源。已识别的受保护控件会阻止选区读取及剪贴板兜底，但 Windows 不保证所有应用均能被可靠识别，剪贴板也可能包含之前复制的内容。优化结果在剪贴板的序列号、所有者、格式与内容摘要均可确认且未变化时自动复制，写入会替换原内容；状态不明、格式不支持或检测到变化时保留结果并提示手动复制。Windows 剪贴板提供程序的并发行为无法完全控制，因此不能承诺检测所有变化。
 
 Windows 集成测试通过独立登录会话创建新窗口站，并验证其与交互窗口站不同后，再在隔离剪贴板上测试真实子进程、变化保护、占用、延迟渲染及清空前后失败。使用 PowerShell 7 和 Rust 工具链运行 `./scripts/test-isolated-clipboard.ps1` 可复现；脚本使用不会经过网络验证的虚构凭据建立测试会话，不使用用户密码。Codex App 的 Rust 原生选区路径和完整桌面端到端流程尚未验收，请以 OpenSpec 任务进度为准。

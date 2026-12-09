@@ -469,13 +469,21 @@ describe('优化工作区', () => {
     expect(screen.getByText('需要确认什么？')).toBeTruthy();
   });
 
-  it('模型失败保留原文，不会尝试自动复制', async () => {
+  it.each([
+    'API Key 无效或没有模型访问权限',
+    '请求受限或账户额度不足，请稍后重试并检查账户',
+    '请求超时，请重试',
+    '模型拒绝处理该请求',
+    '模型响应未完成，请重试',
+    '模型结果为空',
+    '模型结果格式不正确',
+  ])('模型错误“%s”保留原文且不自动复制', async (reason) => {
     const fallback = calls.invoke.getMockImplementation()!;
-    calls.invoke.mockImplementation((command: string) => command === 'optimize' ? Promise.reject('请求超时，请重试') : fallback(command));
+    calls.invoke.mockImplementation((command: string) => command === 'optimize' ? Promise.reject(reason) : fallback(command));
     render(<App />);
     fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '不能丢失的原文' } });
     fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
-    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('请求超时'));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain(reason));
     expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).value).toBe('不能丢失的原文');
     expect(calls.invoke.mock.calls.some(([command]) => command === 'auto_copy')).toBe(false);
   });
