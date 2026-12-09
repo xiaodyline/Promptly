@@ -416,8 +416,9 @@ mod tests {
                 .encode_utf16()
                 .chain(Some(0))
                 .collect();
+            // 非交互窗口站只申请枚举、剪贴板和创建桌面权限，不申请写入属性权限。
             let station =
-                CreateWindowStationW(PCWSTR(station_name.as_ptr()), 0, 0x0000_001F, None).unwrap();
+                CreateWindowStationW(PCWSTR(station_name.as_ptr()), 0, 0x0000_000D, None).unwrap();
             SetProcessWindowStation(station).unwrap();
             let desktop = CreateDesktopW(
                 w!("PromptlyTestDesktop"),
