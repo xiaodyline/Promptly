@@ -31,6 +31,21 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('优化工作区', () => {
+  it('首次进入工作台可查看发送、剪贴板和历史说明', async () => {
+    calls.invoke.mockImplementation((command: string) => command === 'list_history' ? Promise.resolve([]) :
+      command === 'get_settings' ? Promise.resolve({ ...initial, key_configured: false }) : Promise.resolve(null));
+    render(<App />);
+    const privacy = screen.getByText(/选区不可读时使用当前剪贴板/).textContent!;
+    expect(privacy).toContain('内容可能过期');
+    expect(privacy).toContain('可能立即发送到 OpenAI');
+    expect(privacy).toContain('取消无法撤回');
+    expect(privacy).toContain('自动复制并覆盖剪贴板');
+    expect(privacy).toContain('历史默认关闭');
+    expect(calls.invoke.mock.calls.some(([command]) => command === 'optimize')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /历史记录/ }));
+    await waitFor(() => expect(screen.getByText(/删除不保证安全擦除/)).toBeTruthy());
+  });
+
   it('生成时保留原文，并在无法安全自动复制时提示手动复制', async () => {
     calls.invoke.mockImplementation((command: string) => command === 'optimize' ? Promise.resolve(result('清晰的需求')) :
       command === 'get_settings' ? Promise.resolve(initial) : command === 'take_capture' ? Promise.resolve(null) :
