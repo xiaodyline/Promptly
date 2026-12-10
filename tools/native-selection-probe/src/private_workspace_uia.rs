@@ -177,6 +177,22 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
                 std::thread::sleep(Duration::from_millis(150));
             };
             println!("已找到支持 ValuePattern 的原文输入框");
+            let startup_conflict = std::env::var_os("PROMPTLY_PRIVATE_UIA_STARTUP_CONFLICT")
+                .as_deref()
+                == Some(OsStr::new("1"));
+            if startup_conflict {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if find(&automation, &root, "快捷键注册失败，请在设置中修改")?.is_some()
+                    {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(error("启动冲突时未显示快捷键注册失败"));
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
             let original = "隔离测试：保留否定，不修改文件。";
             value.SetValue(&BSTR::from(original))?;
             println!("已写入固定测试文字");
@@ -205,6 +221,10 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
                 return Err(error("缺 Key 后原文未保留"));
             }
             println!("真实 WebView 工作台输入、IPC 缺 Key 提示和原文保留通过");
+            if startup_conflict {
+                println!("启动冲突时手动工作台可输入并触发优化");
+                return Ok(());
+            }
             let settings =
                 find_button(&automation, &root, "设置")?.ok_or_else(|| error("未找到设置入口"))?;
             settings.Invoke()?;

@@ -52,11 +52,15 @@ pub fn run() -> Result<(), String> {
     unsafe {
         (|| -> windows::core::Result<()> {
             super::private_desktop_hotkey::with_private_desktop(|desktop, name| {
-                run_on_desktop(desktop, name, false)
+                run_on_desktop(desktop, name, false, false)
             })?;
             // 重新启动应用时复用同一合成数据库，但始终创建新的非激活桌面。
             super::private_desktop_hotkey::with_private_desktop(|desktop, name| {
-                run_on_desktop(desktop, name, true)
+                run_on_desktop(desktop, name, true, false)
+            })?;
+            // 另一次重启前先占用保存的快捷键，验证冲突时的手动入口。
+            super::private_desktop_hotkey::with_private_desktop(|desktop, name| {
+                run_on_desktop(desktop, name, true, true)
             })
         })()
     }
@@ -165,6 +169,7 @@ unsafe fn check_workspace(
     hwnd: HWND,
     pid: u32,
     job: HANDLE,
+    startup_conflict: bool,
 ) -> Result<(), String> {
     unsafe {
         let executable = std::env::current_exe().map_err(|_| "无法找到 UIA 探针")?;
@@ -188,6 +193,9 @@ unsafe fn check_workspace(
             .collect();
         env.push(("PROMPTLY_PRIVATE_UIA_TEST".into(), "1".into()));
         env.push(("PROMPTLY_PRIVATE_UIA_DESKTOP".into(), desktop_name.into()));
+        if startup_conflict {
+            env.push(("PROMPTLY_PRIVATE_UIA_STARTUP_CONFLICT".into(), "1".into()));
+        }
         env.sort_by_key(|(key, _)| key.to_string_lossy().to_ascii_lowercase());
         let mut environment = Vec::<u16>::new();
         for (key, value) in env {
@@ -265,6 +273,7 @@ unsafe fn run_on_desktop(
     desktop: HDESK,
     desktop_name: &str,
     restart: bool,
+    startup_conflict: bool,
 ) -> windows::core::Result<()> {
     unsafe {
         let root = PathBuf::from(
@@ -336,6 +345,28 @@ unsafe fn run_on_desktop(
         if !contains_guard(&executable) {
             return Err(error("程序缺少测试保护，拒绝启动"));
         }
+        let probe = TestWindow(CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )?);
+        let modifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
+        let startup_occupied = if startup_conflict {
+            // 仅占用本测试此前保存的 F23，不注销其他程序的快捷键。
+            RegisterHotKey(Some(probe.0), 0x5a14, modifiers, u32::from(VK_F23.0))?;
+            Some(Registration(probe.0, 0x5a14))
+        } else {
+            None
+        };
         let log_path = root.join(format!("{desktop_name}.log"));
         let mut log = std::fs::OpenOptions::new()
             .write(true)
@@ -448,11 +479,14 @@ unsafe fn run_on_desktop(
                 LPARAM((&mut search as *mut Search) as isize),
             );
             let stage = std::fs::read_to_string(&stages).unwrap_or_default();
-            if stage.contains("shortcut-failed") {
+            if stage.contains("shortcut-failed") && !startup_conflict {
                 return Err(error("真实 Tauri 快捷键注册失败"));
             }
-            if stage.contains("shortcut-ok")
-                && !search.window.0.is_null()
+            if stage.contains(if startup_conflict {
+                "shortcut-failed"
+            } else {
+                "shortcut-ok"
+            }) && !search.window.0.is_null()
                 && IsWindowVisible(search.window).as_bool()
             {
                 break search.window;
@@ -462,22 +496,24 @@ unsafe fn run_on_desktop(
             }
             std::thread::sleep(Duration::from_millis(100));
         };
+        if startup_conflict {
+            check_workspace(
+                &root,
+                desktop_name,
+                window,
+                process.dwProcessId,
+                child.job,
+                true,
+            )
+            .map_err(|reason| error(&format!("启动冲突工作台检查未通过：{reason}")))?;
+            drop(child);
+            drop(startup_occupied);
+            RegisterHotKey(Some(probe.0), 0x5a11, modifiers, u32::from(VK_F23.0))?;
+            drop(Registration(probe.0, 0x5a11));
+            println!("启动冲突提示与手动工作台通过，测试快捷键已释放");
+            return Ok(());
+        }
         println!("真实 Tauri 窗口可见，快捷键注册成功（测试时禁用托盘和采集）");
-        let probe = TestWindow(CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("STATIC"),
-            w!(""),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            None,
-            None,
-        )?);
-        let modifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
         if restart {
             // 应用重启后必须重新持有上次通过界面保存的 F23。
             match RegisterHotKey(Some(probe.0), 0x5a10, modifiers, u32::from(VK_F23.0)) {
@@ -507,8 +543,15 @@ unsafe fn run_on_desktop(
             }
             Err(error) => return Err(error),
         }
-        check_workspace(&root, desktop_name, window, process.dwProcessId, child.job)
-            .map_err(|reason| error(&format!("工作台检查未通过：{reason}")))?;
+        check_workspace(
+            &root,
+            desktop_name,
+            window,
+            process.dwProcessId,
+            child.job,
+            false,
+        )
+        .map_err(|reason| error(&format!("工作台检查未通过：{reason}")))?;
         drop(occupied);
         // 界面改为 F23 后，旧组合应释放，新组合仍由应用持有。
         RegisterHotKey(Some(probe.0), 0x5a10, modifiers, u32::from(VK_F24.0))?;
