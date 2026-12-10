@@ -168,6 +168,35 @@ describe('优化工作区', () => {
     await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('新手动结果'));
   });
 
+  it('较旧的采集票据不会中断已开始的新手动请求', async () => {
+    let started: ((event: { payload: number }) => void) | undefined;
+    let receive: ((event?: { payload: number }) => Promise<void>) | undefined;
+    let polls = 0;
+    const newer = deferred<ReturnType<typeof result>>();
+    calls.listen.mockImplementation((event: string, handler: typeof started | typeof receive) => {
+      if (event === 'promptly-capture-start') started = handler as typeof started;
+      if (event === 'promptly-capture') receive = handler as typeof receive;
+      return Promise.resolve(() => {});
+    });
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'take_capture') return ++polls === 1 ? Promise.resolve(null) : Promise.reject('旧采集失败');
+      if (command === 'begin_operation') return Promise.resolve({ ticket: 3, clipboard_marker: null });
+      if (command === 'optimize') return newer.promise;
+      return fallback(command);
+    });
+    render(<App />);
+    await waitFor(() => expect(polls).toBe(1));
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '新的手动请求' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect(calls.invoke.mock.calls.some(([command]) => command === 'optimize')).toBe(true));
+    act(() => { started!({ payload: 2 }); });
+    await act(async () => { await receive!({ payload: 2 }); });
+    expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).readOnly).toBe(true);
+    await act(async () => { newer.resolve(result('新手动结果')); });
+    await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('新手动结果'));
+  });
+
   it('旧请求的启动响应迟到时不覆盖新采集失败提示', async () => {
     let receive: ((event?: { payload: number }) => Promise<void>) | undefined;
     let polls = 0;
