@@ -2,7 +2,9 @@
 
 use std::{
     ffi::OsStr,
-    time::{SystemTime, UNIX_EPOCH},
+    os::windows::process::CommandExt,
+    process::{Command, Stdio},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use windows::{
     Win32::{
@@ -18,9 +20,13 @@ use windows::{
         },
         UI::{
             Input::KeyboardAndMouse::{
-                MOD_ALT, MOD_CONTROL, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_F24,
+                GetFocus, MOD_ALT, MOD_CONTROL, MOD_SHIFT, RegisterHotKey, SetActiveWindow,
+                SetFocus, UnregisterHotKey, VK_F24,
             },
-            WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP},
+            WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, GetForegroundWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+                WS_POPUP, WS_VISIBLE,
+            },
         },
     },
     core::{PCWSTR, w},
@@ -31,7 +37,133 @@ pub fn run() -> Result<(), String> {
     if std::env::var_os("PROMPTLY_PRIVATE_DESKTOP_HOTKEY").as_deref() != Some(OsStr::new("1")) {
         return Err("请使用专用测试脚本启动".into());
     }
-    unsafe { run_test() }.map_err(|error| error.to_string())
+    unsafe {
+        if std::env::var_os("PROMPTLY_PRIVATE_FOCUS_TEST").as_deref() == Some(OsStr::new("1")) {
+            run_focus_test()
+        } else {
+            run_test()
+        }
+    }
+    .map_err(|error| error.to_string())
+}
+
+// 仅改变新建桌面中本线程的合成控件焦点；不切换输入桌面或查询用户窗口内容。
+unsafe fn run_focus_test() -> windows::core::Result<()> {
+    unsafe {
+        with_private_desktop(|_, desktop_name| {
+            let window = TestWindow(CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("EDIT"),
+                w!("Promptly 隔离焦点测试"),
+                WINDOW_STYLE(WS_POPUP.0 | WS_VISIBLE.0 | 0x04),
+                0,
+                0,
+                300,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )?);
+            // 只向本线程刚创建的窗口设置激活和焦点，不能控制其他桌面的窗口。
+            let _ = SetActiveWindow(window.0);
+            let _ = SetFocus(Some(window.0));
+            let owns_focus = GetFocus() == window.0;
+            let owns_foreground = GetForegroundWindow() == window.0;
+            let input = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)?;
+            let input_name = object_name(HANDLE(input.0));
+            CloseDesktop(input)?;
+            if input_name?.eq_ignore_ascii_case(desktop_name) {
+                return Err(windows::core::Error::new(
+                    windows::core::HRESULT(0x80004005u32 as i32),
+                    "测试桌面意外成为输入桌面",
+                ));
+            }
+            println!("测试控件取得线程焦点：{owns_focus}");
+            println!("测试控件成为前台窗口：{owns_foreground}");
+            if !owns_foreground {
+                // 产品工作进程先比较目标句柄与前台；不一致时不得调用 UIA 读取。
+                verify_inactive_worker(window.0)?;
+                println!("非激活桌面无法满足产品工作进程的前台检查；未读取用户窗口或剪贴板。");
+            } else {
+                return Err(windows::core::Error::new(
+                    windows::core::HRESULT(0x80004005u32 as i32),
+                    "测试窗口意外成为前台，停止探针",
+                ));
+            }
+            drop(window);
+            Ok(())
+        })
+    }
+}
+
+// 启动发布版工作进程，只传入本次创建的非前台句柄；超时后终止本次子进程。
+fn verify_inactive_worker(window: HWND) -> windows::core::Result<()> {
+    let executable = std::env::var_os("PROMPTLY_PRIVATE_FOCUS_WORKER").ok_or_else(|| {
+        windows::core::Error::new(
+            windows::core::HRESULT(0x80004005u32 as i32),
+            "缺少测试工作进程",
+        )
+    })?;
+    for mode in ["preflight", "selection"] {
+        let mut child = Command::new(&executable)
+            .args([
+                "--promptly-selection-worker",
+                &(window.0 as isize).to_string(),
+                mode,
+            ])
+            .creation_flags(0x08000000)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| {
+                windows::core::Error::new(
+                    windows::core::HRESULT(0x80004005u32 as i32),
+                    "无法启动工作进程",
+                )
+            })?;
+        let started = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if started.elapsed() <= Duration::from_secs(5) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(windows::core::Error::new(
+                        windows::core::HRESULT(0x80004005u32 as i32),
+                        "工作进程超时或状态不可用",
+                    ));
+                }
+            }
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|_| windows::core::Error::from_thread())?;
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| {
+            windows::core::Error::new(
+                windows::core::HRESULT(0x80004005u32 as i32),
+                "工作进程响应无效",
+            )
+        })?;
+        if !output.status.success()
+            || value["status"] != "unavailable"
+            || !value["text"].is_null()
+            || value["identity"]
+                .as_array()
+                .is_none_or(|identity| !identity.is_empty())
+        {
+            return Err(windows::core::Error::new(
+                windows::core::HRESULT(0x80004005u32 as i32),
+                "非前台目标的工作进程结果不符合预期",
+            ));
+        }
+    }
+    println!("发布版工作进程对非前台目标返回 unavailable，未返回文本");
+    Ok(())
 }
 
 unsafe fn object_name(handle: HANDLE) -> windows::core::Result<String> {

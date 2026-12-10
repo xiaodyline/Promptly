@@ -1,4 +1,5 @@
 #requires -Version 7.0
+param([switch]$FocusProbe)
 $ErrorActionPreference = 'Stop'
 $desktopRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $desktopRoot
@@ -14,6 +15,12 @@ try {
     $info.FileName = $artifact.executable
     $info.ArgumentList.Add('--private-desktop-hotkey')
     $info.Environment['PROMPTLY_PRIVATE_DESKTOP_HOTKEY'] = '1'
+    if ($FocusProbe) {
+        $worker = Join-Path $desktopRoot 'src-tauri/target/release/promptly.exe'
+        if (-not (Test-Path -LiteralPath $worker -PathType Leaf)) { throw '缺少发布版选区工作进程，请先构建' }
+        $info.Environment['PROMPTLY_PRIVATE_FOCUS_TEST'] = '1'
+        $info.Environment['PROMPTLY_PRIVATE_FOCUS_WORKER'] = $worker
+    }
     $info.UserName = 'PromptlySyntheticTest'
     $info.Domain = '.'
     $info.PasswordInClearText = 'not-a-real-password'
