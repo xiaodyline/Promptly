@@ -167,6 +167,123 @@ async fn optimize_at(
 mod tests {
     use super::*;
 
+    // 只从应用的安全存储与只读配置读取真实验收参数，调用方不得输出密钥。
+    fn live_configuration() -> (String, String) {
+        use crate::credentials::{CredentialStore, WindowsCredentials};
+        use rusqlite::{Connection, OpenFlags};
+
+        // 此入口仅在用户明确要求真实验收且显式设置标记时使用；不输出或记录密钥。
+        assert_eq!(std::env::var("PROMPTLY_LIVE_EVAL").as_deref(), Ok("1"));
+        let key = WindowsCredentials::default()
+            .read()
+            .expect("无法读取 Windows 凭据")
+            .expect("尚未配置 API Key");
+        let path = std::path::PathBuf::from(std::env::var_os("APPDATA").expect("缺少应用数据目录"))
+            .join("com.promptly.desktop")
+            .join("promptly.sqlite3");
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("无法只读打开应用配置");
+        let model: String = db
+            .query_row("SELECT value FROM settings WHERE name='model'", [], |row| {
+                row.get(0)
+            })
+            .expect("尚未配置模型");
+        assert!(!model.contains(&key), "模型配置包含受保护内容");
+        (key, model)
+    }
+
+    #[tokio::test]
+    #[ignore = "需要显式启用并使用用户已配置的 API 凭据，会产生真实请求"]
+    async fn live_configured_model_smoke() {
+        let (key, model) = live_configuration();
+        println!("测试模型：{model}");
+        let result = optimize(
+            &key,
+            &model,
+            "修复登录页面，不要修改数据库结构，保留现有用户数据。",
+            "polish",
+        )
+        .await
+        .expect("真实模型请求失败");
+        assert!(
+            !serde_json::to_string(&result).unwrap().contains(&key),
+            "响应包含受保护内容"
+        );
+        println!("测试输出：{}", result.optimized_text);
+        println!(
+            "待确认项：{}",
+            serde_json::to_string(&result.questions).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "需要显式启用并使用用户已配置的 API 凭据，会产生真实请求"]
+    async fn live_annotated_cases() {
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+
+        fn append(file: &mut std::fs::File, value: &Value) {
+            serde_json::to_writer(&mut *file, value).expect("无法记录验收结果");
+            file.write_all(b"\n").expect("无法记录验收结果");
+            file.flush().expect("无法刷新验收结果");
+            file.sync_data().expect("无法保存验收结果");
+        }
+
+        let (key, model) = live_configuration();
+        let revision = std::env::var("PROMPTLY_LIVE_EVAL_REVISION").expect("缺少代码版本");
+        let path = std::env::var_os("PROMPTLY_LIVE_EVAL_OUTPUT").expect("缺少验收记录路径");
+        let source = include_str!("../../evaluation/cases.json");
+        let cases: Value = serde_json::from_str(source).expect("验收样例无效");
+        let cases = cases.as_array().expect("验收样例必须为数组");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("无法新建验收记录，已有记录不会被覆盖");
+        append(
+            &mut file,
+            &json!({
+                "event":"run_started", "model":model, "revision":revision,
+                "cases_sha256":format!("{:x}", Sha256::digest(source.as_bytes())),
+                "case_count":cases.len(), "modes":["concise","polish"],
+                "started_unix_seconds":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+            }),
+        );
+        for case in cases {
+            let id = case["id"].as_str().expect("样例缺少编号");
+            let input = case["input"].as_str().expect("样例缺少原文");
+            for mode in ["concise", "polish"] {
+                // 先落盘请求标记；中断后无完成记录的请求不得自动重发。
+                append(
+                    &mut file,
+                    &json!({"event":"request_started", "id":id, "mode":mode}),
+                );
+                let started = std::time::Instant::now();
+                match optimize(&key, &model, input, mode).await {
+                    Ok(result) => {
+                        let serialized = serde_json::to_string(&result).unwrap();
+                        assert!(!serialized.contains(&key), "响应包含受保护内容，已停止记录");
+                        append(
+                            &mut file,
+                            &json!({"event":"request_completed", "id":id, "mode":mode,
+                            "elapsed_ms":started.elapsed().as_millis(), "result":result}),
+                        );
+                        println!("{id} / {mode}：完成");
+                    }
+                    Err(error) => {
+                        append(
+                            &mut file,
+                            &json!({"event":"request_failed", "id":id, "mode":mode,
+                            "elapsed_ms":started.elapsed().as_millis(), "error":error}),
+                        );
+                        panic!("真实验收请求失败，已停止且没有自动重试");
+                    }
+                }
+            }
+        }
+        append(&mut file, &json!({"event":"run_completed"}));
+    }
+
     #[test]
     fn windows_system_proxy_uses_isolated_registry_and_local_proxy() {
         use std::io::{Read, Write};
