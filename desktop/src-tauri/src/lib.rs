@@ -19,6 +19,30 @@ use tauri::Listener;
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+// 通用 IPC 命令由真实应用和模拟运行时共用，避免测试遗漏发布版的注册差异。
+// 快捷键命令依赖真实的 Wry 运行时，在真实窗口测试中单独验证。
+macro_rules! app_command_handler {
+    ($($extra:ident),* $(,)?) => {
+        tauri::generate_handler![
+            get_settings,
+            save_settings,
+            save_key,
+            delete_key,
+            begin_operation,
+            cancel_operation,
+            optimize,
+            copy_result,
+            auto_copy,
+            list_history,
+            delete_history,
+            take_capture,
+            register_editor,
+            note_editor_edit
+            $(, $extra)*
+        ]
+    };
+}
+
 // 主窗口仅允许应用自身页面；开发构建额外允许配置的 Vite 地址。
 fn allowed_navigation(url: &tauri::Url, development: bool) -> bool {
     if !url.username().is_empty() || url.password().is_some() {
@@ -496,22 +520,7 @@ mod ipc_tests {
         };
         let app = mock_builder()
             .manage(state)
-            .invoke_handler(tauri::generate_handler![
-                save_settings,
-                list_history,
-                delete_history,
-                take_capture,
-                register_editor,
-                note_editor_edit,
-                begin_operation,
-                cancel_operation,
-                optimize,
-                auto_copy,
-                copy_result,
-                save_key,
-                delete_key,
-                get_settings
-            ])
+            .invoke_handler(app_command_handler![])
             .build(tauri::generate_context!())
             .unwrap();
         let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
@@ -1282,23 +1291,7 @@ pub fn run() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![
-            get_settings,
-            save_settings,
-            save_key,
-            delete_key,
-            begin_operation,
-            cancel_operation,
-            optimize,
-            copy_result,
-            auto_copy,
-            list_history,
-            delete_history,
-            take_capture,
-            register_editor,
-            note_editor_edit,
-            save_shortcut
-        ])
+        .invoke_handler(app_command_handler![save_shortcut])
         .run(tauri::generate_context!())
         .expect("启动 Promptly 失败");
 }
