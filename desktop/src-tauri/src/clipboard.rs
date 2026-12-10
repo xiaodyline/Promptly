@@ -920,6 +920,14 @@ mod tests {
                 clipboard_win::empty().unwrap();
                 raw::set_string_with("原始测试文本", clipboard_win::options::NoClear).unwrap();
             }
+            #[cfg(debug_assertions)]
+            {
+                crate::ipc_tests::verify_copy_in_isolated_station(&station_name);
+                // 后续用例依赖固定基准；只重置已确认隔离的测试剪贴板。
+                let _guard = Clipboard::new_attempts_for(owner.0.cast(), 5).unwrap();
+                clipboard_win::empty().unwrap();
+                raw::set_string_with("原始测试文本", clipboard_win::options::NoClear).unwrap();
+            }
             let initial = {
                 let _guard = Clipboard::new_attempts(5).unwrap();
                 marker_locked().expect("纯文本应产生有效基准")

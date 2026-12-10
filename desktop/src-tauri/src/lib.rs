@@ -456,6 +456,75 @@ mod ipc_tests {
         .map(|body| body.deserialize::<Value>().unwrap())
     }
 
+    // 只由已验证的新建窗口站测试调用；经真实 IPC 和剪贴板实现验证成功后的历史更新。
+    #[cfg(debug_assertions)]
+    pub(crate) fn verify_copy_in_isolated_station(station: &str) {
+        use clipboard_win::{Clipboard, Getter, formats};
+        assert!(clipboard::matches_test_station(std::ffi::OsStr::new(
+            station
+        )));
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        store.save_user_settings("synthetic-model", true).unwrap();
+        let id = store
+            .save_history("合成原文", "原始结果", "polish", "synthetic-model")
+            .unwrap()
+            .unwrap();
+        let app = mock_builder()
+            .manage(AppState {
+                store,
+                credentials: Arc::new(FakeCredentials::default()),
+                requests: RequestCoordinator::default(),
+                shortcut_error: Mutex::new(None),
+                shortcut_update: Mutex::new(()),
+            })
+            .invoke_handler(app_command_handler![])
+            .build(tauri::generate_context!())
+            .unwrap();
+        let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .build()
+            .unwrap();
+        let url = "http://tauri.localhost/";
+        assert!(
+            invoke(
+                &window,
+                "copy_result",
+                json!({"text":"", "historyId":id}),
+                url
+            )
+            .is_err()
+        );
+        assert_eq!(
+            invoke(&window, "list_history", json!({}), url).unwrap()[0]["result"],
+            "原始结果"
+        );
+        {
+            // 空结果被拒绝后，隔离剪贴板和历史都必须保持原样。
+            let _guard = Clipboard::new_attempts(5).unwrap();
+            let mut actual = String::new();
+            formats::Unicode.read_clipboard(&mut actual).unwrap();
+            assert_eq!(actual, "原始测试文本");
+        }
+        let result = invoke(
+            &window,
+            "copy_result",
+            json!({"text":"编辑后的合成结果", "historyId":id}),
+            url,
+        )
+        .unwrap();
+        assert_eq!(result["history_warning"], Value::Null);
+        {
+            let _guard = Clipboard::new_attempts(5).unwrap();
+            let mut actual = String::new();
+            formats::Unicode.read_clipboard(&mut actual).unwrap();
+            assert_eq!(actual, "编辑后的合成结果");
+        }
+        assert_eq!(
+            invoke(&window, "list_history", json!({}), url).unwrap()[0]["result"],
+            "编辑后的合成结果"
+        );
+        println!("隔离窗口站中，真实 IPC 手动复制和历史更新通过");
+    }
+
     #[test]
     fn navigation_allows_only_app_origin_and_development_server() {
         for url in [
