@@ -17,6 +17,17 @@ Windows 本地提示词优化工作区，使用 React、TypeScript、Tauri 2 和
 
 主窗口通过 Tauri 命令读取或保存普通设置、注册快捷键、保存或删除 Key、同步编辑版本、开始或取消优化、处理结果复制、读取捕获结果及管理历史。编辑版本接口仅传递会话标识和数字，不传递文本。前端可获取“是否配置 Key”的状态，但无法通过这些命令读取已保存的 Key；系统快捷键、窗口和托盘逻辑留在后端。权限清单位于 `src-tauri/capabilities/default.json`；当前只授予主窗口 `core:default`，自定义命令由后端显式注册。
 
+已注册的自定义命令及验证范围：
+
+| 命令 | 验证方法 |
+| --- | --- |
+| `get_settings`、`save_settings`、`save_key`、`delete_key` | 模拟运行时 IPC 覆盖保存、读取状态和失败；隔离真实窗口验证设置和合成 Key 保存。 |
+| `register_editor`、`note_editor_edit`、`take_capture`、`begin_operation`、`cancel_operation` | 模拟运行时验证参数、票据与编辑版本；隔离真实窗口通过合成采集事件验证部分完整调用链。 |
+| `optimize` | 模拟运行时验证缺少配置和失效票据；隔离真实窗口使用固定结果验证成功路径，网络层另用本机模拟服务验证。 |
+| `copy_result`、`auto_copy` | 隔离窗口站通过模拟运行时 IPC、实际 Windows 剪贴板和实际工作进程检查成功与拒绝；自动复制使用指定隔离桌面的测试启动器。 |
+| `list_history`、`delete_history` | 模拟运行时 IPC 验证查询、删除和清空；手动复制成功后的历史更新在隔离窗口站检查。 |
+| `save_shortcut` | 隔离真实窗口通过设置界面验证冲突、保存和重启注册。 |
+
 `cargo test --manifest-path src-tauri/Cargo.toml ipc_tests` 使用 Tauri 模拟运行时和项目配置，检查本地 IPC 参数、过期票据、远程来源和未注册命令；导航源判断有独立测试。模拟运行时与应用共用通用命令注册清单；依赖真实窗口运行时的快捷键设置命令由真实窗口测试覆盖。模拟运行时不会启动真实 WebView，真实窗口的导航及生命周期仍需桌面验收。
 
 凭据测试使用临时 Windows 凭据项和合成值，检查跨进程读取、更新和删除；IPC 测试注入存储拒绝、读取及删除失败，并检查公开设置与数据库不包含测试密钥。缺少 Key 或模型时测试确认不会进入网络发送。实际应用重启及真实 API 调用仍需单独验收。

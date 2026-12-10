@@ -22,6 +22,21 @@ const WORKER_ARG: &str = "--promptly-clipboard-worker";
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_TEXT: usize = 1_000_000;
 
+// 测试程序本身没有工作进程入口；仅允许已确认的隔离窗口站启用专用启动器。
+#[cfg(all(test, debug_assertions))]
+static ISOLATED_WORKER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+#[cfg(all(test, debug_assertions))]
+pub(crate) fn set_isolated_worker(station: &str) {
+    assert!(matches_test_station(std::ffi::OsStr::new(station)));
+    ISOLATED_WORKER.set(station.into()).unwrap();
+}
+
+#[cfg(all(test, debug_assertions))]
+pub(crate) fn isolated_snapshot() -> Result<Option<Marker>, String> {
+    Ok(execute(Request::Snapshot)?.marker)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Marker {
     sequence: u32,
@@ -198,6 +213,19 @@ pub(crate) fn matches_test_station(expected: &std::ffi::OsStr) -> bool {
 }
 
 fn execute(request: Request) -> Result<Response, String> {
+    #[cfg(all(test, debug_assertions))]
+    if let Some(station) = ISOLATED_WORKER.get() {
+        // 测试进程换窗口站后，普通子进程可能继承原桌面；明确指定隔离桌面并校验身份。
+        if !matches_test_station(std::ffi::OsStr::new(station)) {
+            return Err("测试窗口站不匹配".into());
+        }
+        let response = tests::isolated_worker(station, station, request);
+        return if response.status == "error" {
+            Err(response.error.unwrap_or_else(|| "剪贴板操作失败".into()))
+        } else {
+            Ok(response)
+        };
+    }
     let writing = matches!(&request, Request::Write { .. });
     let input = serde_json::to_vec(&request).map_err(|_| "剪贴板请求无效")?;
     let mut child = Command::new(std::env::current_exe().map_err(|_| "剪贴板组件不可用")?)
@@ -538,7 +566,11 @@ mod tests {
     }
 
     // 每个真实工作进程都先验证窗口站身份；不匹配时不得执行剪贴板请求。
-    fn isolated_worker(station: &str, expected_station: &str, request: Request) -> Response {
+    pub(super) fn isolated_worker(
+        station: &str,
+        expected_station: &str,
+        request: Request,
+    ) -> Response {
         use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
         use windows::Win32::Foundation::{
             CloseHandle, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation, WAIT_OBJECT_0,
@@ -922,7 +954,7 @@ mod tests {
             }
             #[cfg(debug_assertions)]
             {
-                crate::ipc_tests::verify_copy_in_isolated_station(&station_name);
+                crate::ipc_tests::verify_copy_in_isolated_station(&station_name, owner);
                 // 后续用例依赖固定基准；只重置已确认隔离的测试剪贴板。
                 let _guard = Clipboard::new_attempts_for(owner.0.cast(), 5).unwrap();
                 clipboard_win::empty().unwrap();

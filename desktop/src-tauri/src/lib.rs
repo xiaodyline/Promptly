@@ -456,10 +456,13 @@ mod ipc_tests {
         .map(|body| body.deserialize::<Value>().unwrap())
     }
 
-    // 只由已验证的新建窗口站测试调用；经真实 IPC 和剪贴板实现验证成功后的历史更新。
+    // 只由已验证的新建窗口站调用；通过 IPC 验证自动复制、手动复制和历史更新。
     #[cfg(debug_assertions)]
-    pub(crate) fn verify_copy_in_isolated_station(station: &str) {
-        use clipboard_win::{Clipboard, Getter, formats};
+    pub(crate) fn verify_copy_in_isolated_station(
+        station: &str,
+        owner: windows::Win32::Foundation::HWND,
+    ) {
+        use clipboard_win::{Clipboard, Getter, formats, raw};
         assert!(clipboard::matches_test_station(std::ffi::OsStr::new(
             station
         )));
@@ -484,6 +487,56 @@ mod ipc_tests {
             .build()
             .unwrap();
         let url = "http://tauri.localhost/";
+        // 真实工作进程只允许在已确认的独立窗口站运行，模拟运行时使用生产命令注册表。
+        clipboard::set_isolated_worker(station);
+        let (ticket, _) = app.state::<AppState>().requests.advance().unwrap();
+        let initial = clipboard::isolated_snapshot()
+            .expect("隔离工作进程快照调用失败")
+            .expect("隔离剪贴板应提供有效基准");
+        {
+            let _guard = Clipboard::new_attempts_for(owner.0.cast(), 5).unwrap();
+            clipboard_win::empty().unwrap();
+            raw::set_string_with("用户后复制的合成文本", clipboard_win::options::NoClear).unwrap();
+        }
+        assert_eq!(
+            invoke(
+                &window,
+                "auto_copy",
+                json!({"ticket":ticket, "marker":initial, "text":"不应覆盖"}),
+                url
+            )
+            .unwrap(),
+            "skipped"
+        );
+        {
+            let _guard = Clipboard::new_attempts(5).unwrap();
+            let mut actual = String::new();
+            formats::Unicode.read_clipboard(&mut actual).unwrap();
+            assert_eq!(actual, "用户后复制的合成文本");
+        }
+        let current = clipboard::isolated_snapshot()
+            .expect("隔离工作进程快照调用失败")
+            .expect("变更后的隔离文本应提供有效基准");
+        assert_eq!(
+            invoke(
+                &window,
+                "auto_copy",
+                json!({"ticket":ticket, "marker":current, "text":"自动复制的合成结果"}),
+                url
+            )
+            .unwrap(),
+            "copied"
+        );
+        {
+            let _guard = Clipboard::new_attempts_for(owner.0.cast(), 5).unwrap();
+            let mut actual = String::new();
+            formats::Unicode.read_clipboard(&mut actual).unwrap();
+            assert_eq!(actual, "自动复制的合成结果");
+            // 后续手动复制用例从固定基准开始，且只重置隔离剪贴板。
+            clipboard_win::empty().unwrap();
+            raw::set_string_with("原始测试文本", clipboard_win::options::NoClear).unwrap();
+        }
+        println!("隔离窗口站中，IPC 自动复制及变化后跳过通过");
         assert!(
             invoke(
                 &window,
