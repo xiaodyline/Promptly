@@ -7,7 +7,7 @@ type Mode = 'concise' | 'polish';
 type Settings = { model: string; history_enabled: boolean; shortcut: string };
 type PublicSettings = { settings: Settings; key_configured: boolean; shortcut_error: string | null };
 type ClipboardMarker = { sequence: number; owner: string; formats: number[]; digest: string };
-type Captured = { text: string; source: string; clipboard_marker: ClipboardMarker | null; ticket: number };
+type Captured = { text: string; source: string; clipboard_marker: ClipboardMarker | null; ticket: number; editor_baseline: { session: number; revision: number; result_revision: number } | null };
 type OperationStart = { ticket: number; clipboard_marker: ClipboardMarker | null };
 type Result = { optimized_text: string; questions: string[]; history_id: number | null; history_warning: string | null };
 type HistoryItem = { id: number; original: string; result: string; mode: Mode; model: string; created_at: string };
@@ -43,6 +43,8 @@ export default function App() {
   const requestVersion = useRef(0);
   const editVersion = useRef(0);
   const originalEditVersion = useRef(0);
+  const editorSession = useRef<number | null>(null);
+  const editorRegistration = useRef<Promise<number> | null>(null);
   const captureStart = useRef<{ ticket: number; originalEdit: number } | null>(null);
   const modeRef = useRef<Mode>(mode);
   const originalRef = useRef(original);
@@ -52,6 +54,35 @@ export default function App() {
   modeRef.current = mode;
   originalRef.current = original;
   resultRef.current = result;
+
+  // 只同步递增的版本号和会话标识，不把用户文本交给编辑状态接口。
+  function ensureEditorSession(): Promise<number> {
+    if (!editorRegistration.current) {
+      editorRegistration.current = invoke<number>('register_editor').then((session) => {
+        if (!Number.isSafeInteger(session) || session <= 0) throw new Error('编辑会话不可用');
+        editorSession.current = session;
+        return session;
+      }).catch((error) => { editorRegistration.current = null; throw error; });
+    }
+    return editorRegistration.current;
+  }
+
+  function syncEditorVersions() {
+    const revision = originalEditVersion.current;
+    const resultRevision = editVersion.current;
+    void ensureEditorSession().then(async (session) => {
+      try { await invoke('note_editor_edit', { session, revision, resultRevision }); }
+      catch {
+        // 只失效出错的会话，避免迟到错误覆盖后来已成功注册的新会话。
+        if (editorSession.current === session) { editorSession.current = null; editorRegistration.current = null; }
+      }
+    }).catch(() => {});
+  }
+
+  function markOriginalEdit() { originalEditVersion.current++; syncEditorVersions(); }
+  function markResultEdit() { editVersion.current++; syncEditorVersions(); }
+
+  useEffect(() => { void ensureEditorSession().catch(() => {}); }, []);
 
   useEffect(() => {
     void invoke<PublicSettings>('get_settings').then((data) => {
@@ -75,9 +106,17 @@ export default function App() {
         const started = captureStart.current;
         const captureEdit = started?.ticket === captured.ticket ? started.originalEdit : originalEdit;
         if (started?.ticket === captured.ticket) captureStart.current = null;
+        const baseline = captured.editor_baseline;
+        const baselineMatches = baseline?.session === editorSession.current && baseline?.revision === originalEditVersion.current;
         // 用户已开始手动编辑时，迟到的采集既不能覆盖输入，也不能自动发送。
         if (originalEdit !== originalEditVersion.current || captureEdit !== originalEditVersion.current) {
           setNotice('已保留手动输入，快捷键采集结果未使用。');
+          return;
+        }
+        if (originalEditVersion.current > 0 && !baselineMatches) {
+          // 同步可能延迟或会话已失效，重新同步后允许用户再次触发。
+          syncEditorVersions();
+          setNotice('无法确认采集期间的编辑状态，已保留手动输入；请重新触发快捷键。');
           return;
         }
         void optimize(captured.text, modeRef.current, captured.clipboard_marker, captured, captureEdit);
@@ -123,7 +162,10 @@ export default function App() {
   async function optimize(input = originalRef.current, chosen = modeRef.current, marker: ClipboardMarker | null = null, capture: Captured | null = null, captureOriginalEdit = originalEditVersion.current) {
     if (!input.trim()) { setNotice('请先输入需要优化的文字'); return; }
     const request = ++requestVersion.current;
-    const edit = editVersion.current;
+    const baselineResult = capture?.editor_baseline?.session === editorSession.current ? capture?.editor_baseline?.result_revision : undefined;
+    // 快捷键从采集开始计算编辑版本；基准未知时保守保留已有结果。
+    const edit = capture && resultRef.current && !Number.isSafeInteger(baselineResult)
+      ? -1 : capture && Number.isSafeInteger(baselineResult) ? baselineResult! : editVersion.current;
     const snapshot = input;
     setBusy(true); setAutoCopying(false); setNotice(''); setCandidate(null); setCopied(false);
     try {
@@ -142,7 +184,7 @@ export default function App() {
       if (request !== requestVersion.current) return;
       if (edit !== editVersion.current) {
         setCandidate({ result: value, mode: chosen });
-        setNotice('生成期间你修改了结果，已保留编辑；可选择使用新结果。');
+        setNotice('已有结果已保留；可选择使用新结果。');
       } else {
         applyResult(value, chosen);
         const displayedVersion = editVersion.current;
@@ -173,7 +215,7 @@ export default function App() {
     resultRef.current = value.optimized_text;
     setResult(value.optimized_text); setQuestions(value.questions); setResultMode(chosen);
     setHistoryId(value.history_id); setCandidate(null); setCopied(false);
-    editVersion.current++;
+    markResultEdit();
   }
 
   function resetResultHistory() {
@@ -187,7 +229,7 @@ export default function App() {
     undoHistory.current = [...undoHistory.current.slice(-19), resultRef.current];
     redoHistory.current = [];
     setUndoAvailable(true); setRedoAvailable(false);
-    resultRef.current = next; setResult(next); setCopied(false); editVersion.current++;
+    resultRef.current = next; setResult(next); setCopied(false); markResultEdit();
   }
 
   function moveResultHistory(direction: 'undo' | 'redo') {
@@ -199,7 +241,7 @@ export default function App() {
     to.push(resultRef.current);
     if (to.length > 20) to.shift();
     setUndoAvailable(undoHistory.current.length > 0); setRedoAvailable(redoHistory.current.length > 0);
-    resultRef.current = previous; setResult(previous); setCopied(false); editVersion.current++;
+    resultRef.current = previous; setResult(previous); setCopied(false); markResultEdit();
   }
 
   async function cancel() {
@@ -277,6 +319,7 @@ export default function App() {
   async function openHistory(item: HistoryItem) {
     const version = ++requestVersion.current;
     editVersion.current++;
+    markOriginalEdit();
     setBusy(true); setCandidate(null); setCopied(false); setNotice('');
     setOriginal(item.original); originalRef.current = item.original;
     resetResultHistory(); resultRef.current = item.result;
@@ -304,7 +347,7 @@ export default function App() {
       {section === 'workspace' && <>
         <div className="mode-row"><div><strong>优化方式</strong><p>选择适合当前内容的处理方式</p></div><div className="segmented" aria-label="优化方式"><button className={mode === 'concise' ? 'selected' : ''} onClick={() => setMode('concise')}>简洁</button><button className={mode === 'polish' ? 'selected' : ''} onClick={() => setMode('polish')}>润色</button></div></div>
         <div className="editor-grid">
-          <section className="editor-card"><div className="card-title"><div><strong>原始需求</strong><span>来源：{source}</span></div><span>{original.length} 字</span></div><textarea aria-label="原始需求" value={original} readOnly={busy} onChange={(event) => { originalEditVersion.current++; originalRef.current = event.target.value; setOriginal(event.target.value); setSource('手动输入'); }} placeholder="例如：按快捷键后润色选中的文字，并支持撤销……" /></section>
+          <section className="editor-card"><div className="card-title"><div><strong>原始需求</strong><span>来源：{source}</span></div><span>{original.length} 字</span></div><textarea aria-label="原始需求" value={original} readOnly={busy} onChange={(event) => { markOriginalEdit(); originalRef.current = event.target.value; setOriginal(event.target.value); setSource('手动输入'); }} placeholder="例如：按快捷键后润色选中的文字，并支持撤销……" /></section>
           <section className="editor-card"><div className="card-title"><div><strong>优化结果</strong><span>{resultMode ? `由${resultMode === 'concise' ? '简洁' : '润色'}模式生成` : '生成后可继续编辑'}</span></div><div><button className="text-button" disabled={!undoAvailable || autoCopying} onClick={() => moveResultHistory('undo')}>撤销</button><button className="text-button" disabled={!redoAvailable || autoCopying} onClick={() => moveResultHistory('redo')}>重做</button><button className="text-button" disabled={!result || copying || autoCopying} onClick={copy}>{copying || autoCopying ? '复制中…' : copied ? '已复制' : '复制'}</button></div></div><textarea aria-label="优化结果" value={result} readOnly={autoCopying} onChange={(event) => editResult(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return; const key = event.key.toLowerCase(); if (key === 'z' || key === 'y') { event.preventDefault(); moveResultHistory(key === 'y' || event.shiftKey ? 'redo' : 'undo'); } }} placeholder="优化结果将在这里显示" />{questions.length > 0 && <div className="questions"><strong>待确认</strong>{questions.map((item, index) => <p key={index}>{item}</p>)}</div>}</section>
         </div>
         {candidate && <div className="candidate">新结果已准备好，现有编辑不会被覆盖。<button onClick={() => applyResult(candidate.result, candidate.mode)}>使用新结果</button></div>}

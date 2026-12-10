@@ -51,11 +51,27 @@ fn shortcut_is_active(configured: &str, received: &Shortcut) -> bool {
     configured.parse::<Shortcut>().ok().as_ref() == Some(received)
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct EditorRevision {
+    session: u64,
+    revision: u64,
+    result_revision: u64,
+}
+
 #[derive(Serialize)]
 struct CaptureDelivery {
     #[serde(flatten)]
     captured: capture::Captured,
     ticket: u64,
+    editor_baseline: Option<EditorRevision>,
+}
+
+#[derive(Default)]
+struct PendingCapture {
+    delivery: Option<Result<CaptureDelivery, String>>,
+    editor: Option<EditorRevision>,
+    capture_editor: Option<EditorRevision>,
+    editor_session_counter: u64,
 }
 
 /// 在同一锁内管理采集版本和待交付结果，避免被新操作取代的采集重新出现。
@@ -63,7 +79,7 @@ struct CaptureDelivery {
 struct RequestCoordinator {
     revision: GenerationGate,
     capture_revision: AtomicU64,
-    pending: Mutex<Option<Result<CaptureDelivery, String>>>,
+    pending: Mutex<PendingCapture>,
 }
 
 impl RequestCoordinator {
@@ -72,7 +88,9 @@ impl RequestCoordinator {
         let mut pending = self.pending.lock().map_err(|_| "捕获结果不可用")?;
         let ticket = self.revision.advance()?;
         let capture_revision = self.capture_revision.fetch_add(1, Ordering::SeqCst) + 1;
-        *pending = None;
+        pending.delivery = None;
+        // 同一锁串行化快捷键开始与编辑通知，记录触发时已确认的编辑版本。
+        pending.capture_editor = pending.editor.clone();
         Ok((ticket, capture_revision))
     }
 
@@ -91,16 +109,61 @@ impl RequestCoordinator {
         {
             return false;
         }
-        *pending = Some(value.map(|captured| CaptureDelivery { captured, ticket }));
+        let editor_baseline = pending.capture_editor.clone();
+        pending.delivery = Some(value.map(|captured| CaptureDelivery {
+            captured,
+            ticket,
+            editor_baseline,
+        }));
         true
     }
 
     fn take(&self) -> Result<Option<CaptureDelivery>, String> {
-        match self.pending.lock().map_err(|_| "捕获结果不可用")?.take() {
+        match self
+            .pending
+            .lock()
+            .map_err(|_| "捕获结果不可用")?
+            .delivery
+            .take()
+        {
             Some(Ok(value)) => Ok(Some(value)),
             Some(Err(error)) => Err(error),
             None => Ok(None),
         }
+    }
+
+    // 新页面使用新会话；旧页面迟到的编辑通知不得覆盖当前版本。
+    fn register_editor(&self) -> Result<u64, String> {
+        let mut pending = self.pending.lock().map_err(|_| "编辑状态不可用")?;
+        pending.editor_session_counter = pending
+            .editor_session_counter
+            .checked_add(1)
+            .ok_or("编辑会话不可用")?;
+        let session = pending.editor_session_counter;
+        pending.editor = Some(EditorRevision {
+            session,
+            revision: 0,
+            result_revision: 0,
+        });
+        Ok(session)
+    }
+
+    // 按最大版本合并异步通知，防止早发的通知后到而回退版本。
+    fn note_editor_edit(
+        &self,
+        session: u64,
+        revision: u64,
+        result_revision: u64,
+    ) -> Result<(), String> {
+        let mut pending = self.pending.lock().map_err(|_| "编辑状态不可用")?;
+        let editor = pending
+            .editor
+            .as_mut()
+            .filter(|editor| editor.session == session)
+            .ok_or("编辑会话已失效")?;
+        editor.revision = editor.revision.max(revision);
+        editor.result_revision = editor.result_revision.max(result_revision);
+        Ok(())
     }
 }
 
@@ -128,6 +191,39 @@ mod request_tests {
         assert_eq!(delivered.captured.text, "新内容");
         requests.advance().unwrap();
         assert!(!requests.revision.is_current(delivered.ticket).unwrap());
+    }
+
+    #[test]
+    fn capture_preserves_editor_version_at_trigger_despite_late_or_reordered_edits() {
+        let requests = RequestCoordinator::default();
+        let session = requests.register_editor().unwrap();
+        requests.note_editor_edit(session, 2, 4).unwrap();
+        requests.note_editor_edit(session, 1, 3).unwrap();
+        let (ticket, revision) = requests.advance().unwrap();
+        requests.note_editor_edit(session, 3, 5).unwrap();
+        assert!(requests.publish(revision, ticket, Ok(capture("采集文本"))));
+        let baseline = requests.take().unwrap().unwrap().editor_baseline.unwrap();
+        assert_eq!(
+            baseline,
+            EditorRevision {
+                session,
+                revision: 2,
+                result_revision: 4,
+            }
+        );
+        let next = requests.register_editor().unwrap();
+        assert_ne!(next, session);
+        assert!(requests.note_editor_edit(session, 99, 99).is_err());
+        let (ticket, revision) = requests.advance().unwrap();
+        assert!(requests.publish(revision, ticket, Ok(capture("新采集"))));
+        assert_eq!(
+            requests.take().unwrap().unwrap().editor_baseline,
+            Some(EditorRevision {
+                session: next,
+                revision: 0,
+                result_revision: 0,
+            })
+        );
     }
 
     #[test]
@@ -403,6 +499,8 @@ mod ipc_tests {
                 list_history,
                 delete_history,
                 take_capture,
+                register_editor,
+                note_editor_edit,
                 begin_operation,
                 cancel_operation,
                 optimize,
@@ -418,6 +516,24 @@ mod ipc_tests {
             .build()
             .unwrap();
         let local = "http://tauri.localhost/";
+        let session = invoke(&window, "register_editor", json!({}), local)
+            .unwrap()
+            .as_u64()
+            .unwrap();
+        invoke(
+            &window,
+            "note_editor_edit",
+            json!({"session":session,"revision":2,"resultRevision":4}),
+            local,
+        )
+        .unwrap();
+        invoke(
+            &window,
+            "note_editor_edit",
+            json!({"session":session,"revision":1,"resultRevision":3}),
+            local,
+        )
+        .unwrap();
         let settings = invoke(
             &window,
             "save_settings",
@@ -494,6 +610,10 @@ mod ipc_tests {
         assert_eq!(delivered["text"], "合成的预复制原文");
         assert_eq!(delivered["source"], "剪贴板");
         assert_eq!(delivered["ticket"], ticket);
+        assert_eq!(
+            delivered["editor_baseline"],
+            json!({"session":session,"revision":2,"result_revision":4})
+        );
         let start = invoke(
             &window,
             "begin_operation",
@@ -668,6 +788,25 @@ fn get_settings(state: State<'_, AppState>) -> Result<PublicSettings, String> {
 #[tauri::command]
 fn take_capture(state: State<'_, AppState>) -> Result<Option<CaptureDelivery>, String> {
     state.requests.take()
+}
+
+/// 注册当前编辑页，只同步会话标识，不传递用户文本。
+#[tauri::command]
+fn register_editor(state: State<'_, AppState>) -> Result<u64, String> {
+    state.requests.register_editor()
+}
+
+/// 同步手动编辑版本；异步乱序和旧页面通知不会回退当前版本。
+#[tauri::command]
+fn note_editor_edit(
+    state: State<'_, AppState>,
+    session: u64,
+    revision: u64,
+    result_revision: u64,
+) -> Result<(), String> {
+    state
+        .requests
+        .note_editor_edit(session, revision, result_revision)
 }
 
 /// 替换全局快捷键；若新快捷键冲突，保持旧快捷键和配置不变。
@@ -1119,6 +1258,8 @@ pub fn run() {
             list_history,
             delete_history,
             take_capture,
+            register_editor,
+            note_editor_edit,
             save_shortcut
         ])
         .run(tauri::generate_context!())

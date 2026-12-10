@@ -15,7 +15,7 @@ Windows 本地提示词优化工作区，使用 React、TypeScript、Tauri 2 和
 
 主窗口加载应用打包的本地页面，生产环境 CSP 将脚本限制在本地，样式允许本地资源和内联样式，前端连接仅允许 Tauri IPC；开发环境额外允许本地 Vite WebSocket。导航守卫只允许 Tauri 本地源和 `about:blank`，调试构建额外允许 `http://localhost:1420`，其他地址不在主窗口加载。未安装 URL 打开插件，前端没有直接调用 OpenAI 或读取已保存凭据的命令。Rust 后端将模型请求固定发往 OpenAI Responses API。
 
-主窗口通过 Tauri 命令读取或保存普通设置、注册快捷键、保存或删除 Key、开始或取消优化、处理结果复制、读取捕获结果及管理历史。前端可获取“是否配置 Key”的状态，但无法通过这些命令读取已保存的 Key；系统快捷键、窗口和托盘逻辑留在后端。权限清单位于 `src-tauri/capabilities/default.json`；当前只授予主窗口 `core:default`，自定义命令由后端显式注册。
+主窗口通过 Tauri 命令读取或保存普通设置、注册快捷键、保存或删除 Key、同步编辑版本、开始或取消优化、处理结果复制、读取捕获结果及管理历史。编辑版本接口仅传递会话标识和数字，不传递文本。前端可获取“是否配置 Key”的状态，但无法通过这些命令读取已保存的 Key；系统快捷键、窗口和托盘逻辑留在后端。权限清单位于 `src-tauri/capabilities/default.json`；当前只授予主窗口 `core:default`，自定义命令由后端显式注册。
 
 `cargo test --manifest-path src-tauri/Cargo.toml ipc_tests` 使用 Tauri 模拟运行时和项目配置，检查本地 IPC 参数、过期票据、远程来源和未注册命令；导航源判断有独立测试。模拟运行时不会启动真实 WebView，真实窗口的导航及生命周期仍需桌面验收。
 
