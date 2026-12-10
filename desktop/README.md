@@ -42,7 +42,7 @@ Windows 本地提示词优化工作区，使用 React、TypeScript、Tauri 2 和
 
 请求设置 `store: false`，但这不代表服务端零保留；具体适用范围以 [OpenAI API 数据控制说明](https://developers.openai.com/api/docs/guides/your-data)和账户配置为准。
 
-Responses 请求使用 [Structured Outputs 的 `text.format` 格式](https://developers.openai.com/api/docs/guides/structured-outputs)，只发送本次原文和编辑指令，不接续会话或提供执行工具。客户端不自动跟随 HTTP 重定向；遇到重定向时显示失败并保留原文，避免转发请求正文。认证、限流、超时、拒答、截断和无效结果等路径通过本地模拟服务与界面测试；真实 API 调用和两种模式的语义质量尚未验证。
+Responses 请求使用 [Structured Outputs 的 `text.format` 格式](https://developers.openai.com/api/docs/guides/structured-outputs)，只发送本次原文和编辑指令，不接续会话或提供执行工具。完整原文编码在 JSON 数据字段中，减少原文中的外层任务被误当成本次模型指令的风险；模型仍可能误改语义，须检查结果。客户端不自动跟随 HTTP 重定向；遇到重定向时显示失败并保留原文，避免转发请求正文。认证、限流、超时、拒答、截断和无效结果等路径通过本地模拟服务与界面测试；真实模型样例及其局限见 `evaluation/runs/`。
 
 网络请求可读取用户已启用的 Windows 手动系统代理，也遵循进程中的 HTTP(S) 代理环境变量；应用不会更改系统代理设置。单一 HTTP 代理地址已通过独立进程、临时注册表键和本地模拟代理验证，其他格式及 PAC 自动配置尚未验证。这不能证明具体代理线路或 OpenAI API 当前可连接。
 
