@@ -99,8 +99,7 @@ pub async fn optimize(
     original: &str,
     mode: &str,
 ) -> Result<Optimized, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
+    let client = api_client_builder()
         .build()
         .map_err(|_| "无法创建网络连接")?;
     optimize_at(
@@ -112,6 +111,14 @@ pub async fn optimize(
         mode,
     )
     .await
+}
+
+// 统一生产请求的网络策略；测试只覆盖地址和代理，不更改策略本身。
+fn api_client_builder() -> reqwest::ClientBuilder {
+    // 307/308 可携带原请求正文转发；不允许用户提示词被自动发往其他地址。
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
 }
 
 // 传入地址仅用于内部测试；产品请求固定使用 OpenAI 官方地址。
@@ -139,6 +146,12 @@ async fn optimize_at(
         })?;
     let status = response.status();
     if !status.is_success() {
+        if status.is_redirection() {
+            return Err(format!(
+                "OpenAI 接口返回重定向（HTTP {}），请求未转发",
+                status.as_u16()
+            ));
+        }
         return Err(match status.as_u16() {
             400 => "请求参数或模型的结构化输出不受支持，请检查模型".into(),
             401 | 403 => "API Key 无效或没有模型访问权限".into(),
@@ -183,6 +196,64 @@ mod tests {
     fn parses_valid_structured_output() {
         let value = json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{\"optimized_text\":\"保留原意\",\"questions\":[]}"}]}]});
         assert_eq!(parse_response(&value).unwrap().optimized_text, "保留原意");
+    }
+
+    #[tokio::test]
+    async fn request_does_not_follow_redirect_or_send_input_to_another_server() {
+        use std::io::{Read, Write};
+        use std::time::Instant;
+
+        // 两个地址均为本机虚构服务；第二个服务只用于检测是否收到重定向请求。
+        let destination = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        destination.set_nonblocking(true).unwrap();
+        let destination_address = destination.local_addr().unwrap();
+        let observer = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                match destination.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut request = [0u8; 8192];
+                        let _ = stream.read(&mut request);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 500 TEST\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        return true;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("测试监听失败：{error}"),
+                }
+            }
+            false
+        });
+        let source = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let source_address = source.local_addr().unwrap();
+        let redirect = std::thread::spawn(move || {
+            let (mut stream, _) = source.accept().unwrap();
+            let mut request = [0u8; 8192];
+            let _ = stream.read(&mut request);
+            write!(stream, "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{destination_address}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let client = api_client_builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let error = optimize_at(
+            &client,
+            &format!("http://{source_address}/responses"),
+            "synthetic-key",
+            "model",
+            "合成原文",
+            "polish",
+        )
+        .await
+        .unwrap_err();
+        redirect.join().unwrap();
+        assert!(!observer.join().unwrap(), "请求不应重定向到其他地址");
+        assert!(error.contains("HTTP 307"));
+        assert!(!error.contains("合成原文") && !error.contains("synthetic-key"));
     }
 
     #[tokio::test]
