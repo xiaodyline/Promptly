@@ -9,10 +9,26 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 mod isolated_notepad;
 mod isolated_worker;
+mod private_app_window;
 mod private_desktop_hotkey;
+mod private_workspace_uia;
 
 // 只验证本机合成的测试文字，不输出或持久化其他应用的真实内容。
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--private-workspace-uia") {
+        if let Err(error) = private_workspace_uia::run() {
+            eprintln!("工作台 UIA 检查失败：{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--private-app-window") {
+        if let Err(error) = private_app_window::run() {
+            eprintln!("非激活桌面应用测试失败：{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--private-desktop-hotkey") {
         if let Err(error) = private_desktop_hotkey::run() {
             eprintln!("非激活桌面快捷键测试失败：{error}");

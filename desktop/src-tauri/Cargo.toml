@@ -5,6 +5,9 @@ description = "独立提示词优化工作台"
 authors = ["Promptly contributors"]
 edition = "2024"
 
+[features]
+private-desktop-test = []
+
 [lib]
 # 使用独立库名称，避免 Windows 下与二进制名称冲突。
 name = "promptly_lib"

@@ -3,6 +3,8 @@ mod clipboard;
 mod credentials;
 mod generation;
 mod model;
+#[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+mod private_app_test;
 mod store;
 
 use generation::GenerationGate;
@@ -884,6 +886,10 @@ async fn copy_result(
     text: String,
     history_id: Option<i64>,
 ) -> Result<CopyFeedback, String> {
+    #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+    if std::env::var_os("PROMPTLY_PRIVATE_APP_DESKTOP").is_some() {
+        return Err("测试环境禁止复制".into());
+    }
     clipboard::validate_output(&text)?;
     let copied_text = text.clone();
     // 系统剪贴板可能被其他进程占用，放到后台执行，避免阻塞桌面事件循环。
@@ -941,6 +947,17 @@ fn delete_history(state: State<'_, AppState>, id: Option<i64>) -> Result<(), Str
 /// 启动本地窗口和受限 IPC，数据目录由系统提供。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+    let test_root = match private_app_test::root() {
+        Ok(root) => root,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    };
+    #[cfg(not(all(debug_assertions, feature = "private-desktop-test")))]
+    let test_root: Option<std::path::PathBuf> = None;
+    let testing = test_root.is_some();
     tauri::Builder::default()
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("navigation-guard")
@@ -949,7 +966,11 @@ pub fn run() {
         )
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, shortcut, event| {
+                .with_handler(move |app, shortcut, event| {
+                    // 测试桌面只验证注册，不响应按键或触碰共享剪贴板。
+                    if testing {
+                        return;
+                    }
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }
@@ -993,23 +1014,55 @@ pub fn run() {
                 })
                 .build(),
         )
-        .setup(|app| {
-            let directory = app.path().app_data_dir()?;
+        .setup(move |app| {
+            let directory = if let Some(root) = &test_root {
+                root.join("app")
+            } else {
+                app.path().app_data_dir()?
+            };
             std::fs::create_dir_all(&directory)?;
             let store =
                 Store::open(&directory.join("promptly.sqlite3")).map_err(std::io::Error::other)?;
+            if testing {
+                store
+                    .save_shortcut("Ctrl+Alt+Shift+F24")
+                    .map_err(std::io::Error::other)?;
+            }
             let shortcut = store.settings().map_err(std::io::Error::other)?.shortcut;
+            #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+            let credentials: Arc<dyn credentials::CredentialStore> = if testing {
+                Arc::new(private_app_test::NoCredentials)
+            } else {
+                Arc::new(credentials::WindowsCredentials::default())
+            };
+            #[cfg(not(all(debug_assertions, feature = "private-desktop-test")))]
+            let credentials: Arc<dyn credentials::CredentialStore> =
+                Arc::new(credentials::WindowsCredentials::default());
             app.manage(AppState {
                 store,
-                credentials: Arc::new(credentials::WindowsCredentials::default()),
+                credentials,
                 requests: RequestCoordinator::default(),
                 shortcut_error: Mutex::new(None),
                 shortcut_update: Mutex::new(()),
             });
-            if app.global_shortcut().register(shortcut.as_str()).is_err()
+            let registration = app.global_shortcut().register(shortcut.as_str());
+            #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+            private_app_test::checkpoint(
+                &test_root,
+                if registration.is_ok() {
+                    "shortcut-ok"
+                } else {
+                    "shortcut-failed"
+                },
+            );
+            if registration.is_err()
                 && let Ok(mut status) = app.state::<AppState>().shortcut_error.lock()
             {
                 *status = Some("快捷键注册失败，请在设置中修改".into());
+            }
+            // 不在用户托盘插入测试图标；真实托盘仍需单独验收。
+            if testing {
+                return Ok(());
             }
             let open =
                 tauri::menu::MenuItem::with_id(app, "open", "打开 Promptly", true, None::<&str>)?;
