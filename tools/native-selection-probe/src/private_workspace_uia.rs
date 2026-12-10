@@ -346,16 +346,16 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
                 .ok_or_else(|| error("未找到工作台入口"))?
                 .Invoke()?;
             let deadline = Instant::now() + Duration::from_secs(5);
-            let generate = loop {
-                if let Some(button) = find_button(&automation, &root, "开始优化")? {
+            let capture = loop {
+                if let Some(button) = find_button(&automation, &root, "触发隔离采集")? {
                     break button;
                 }
                 if Instant::now() >= deadline {
-                    return Err(error("未找到模拟生成按钮"));
+                    return Err(error("未找到隔离采集入口"));
                 }
                 std::thread::sleep(Duration::from_millis(100));
             };
-            generate.Invoke()?;
+            capture.Invoke()?;
             let deadline = Instant::now() + Duration::from_secs(5);
             let result = loop {
                 if let Some(pattern) = find_editor(&automation, &root, "优化结果")?
@@ -377,6 +377,25 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
             if find(&automation, &root, "测试待确认项")?.is_none() {
                 return Err(error("未显示合成待确认项"));
             }
+            let captured = find_editor(&automation, &root, "原始需求")?
+                .ok_or_else(|| error("未找到采集后的原文"))?;
+            let original_matches = captured.CurrentValue()? == "隔离采集：保留用户原意。";
+            // WebView 的 UIA 文本节点可能拆分标签；由测试脚本核验 DOM 后暴露固定状态。
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let source_visible = loop {
+                if find(&automation, &root, "隔离采集来源检查通过")?.is_some() {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            println!("隔离采集原文一致：{original_matches}；来源标签 DOM 检查：{source_visible}");
+            if !original_matches || !source_visible {
+                return Err(error("隔离采集原文或来源不匹配"));
+            }
+            println!("真实 WebView 接收后端采集事件并自动生成，来源和原文一致");
             println!("合成结果与待确认项已显示");
             result.SetValue(&BSTR::from("用户编辑的合成结果"))?;
             let deadline = Instant::now() + Duration::from_secs(5);

@@ -14,6 +14,8 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use store::{HistoryItem, Settings, Store};
+#[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+use tauri::Listener;
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -1209,6 +1211,26 @@ pub fn run() {
                 shortcut_error: Mutex::new(None),
                 shortcut_update: Mutex::new(()),
             });
+            #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+            if testing {
+                // 只在已校验的隔离窗口使用固定原文；不读取系统剪贴板或前台窗口。
+                let handle = app.handle().clone();
+                app.listen("promptly-private-trigger", move |_| {
+                    let state = handle.state::<AppState>();
+                    let Ok((ticket, revision)) = state.requests.advance() else {
+                        return;
+                    };
+                    let _ = handle.emit("promptly-capture-start", ticket);
+                    let captured = capture::Captured {
+                        text: "隔离采集：保留用户原意。".into(),
+                        source: "剪贴板".into(),
+                        clipboard_marker: None,
+                    };
+                    if state.requests.publish(revision, ticket, Ok(captured)) {
+                        let _ = handle.emit("promptly-capture", ticket);
+                    }
+                });
+            }
             let registration = app.global_shortcut().register(shortcut.as_str());
             #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
             private_app_test::checkpoint(

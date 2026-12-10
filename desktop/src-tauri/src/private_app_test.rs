@@ -173,6 +173,30 @@ pub const IPC_PROBE_JS: &str = r#"
   status.textContent = publicSettings && deniedPlugin && missingCommand && blockedConnection
     ? '隔离 IPC 边界通过'
     : `隔离 IPC 边界失败 设置:${publicSettings} 插件:${deniedPlugin} 命令:${missingCommand} 连接:${blockedConnection}`;
+  const trigger = document.createElement('button');
+  trigger.textContent = '触发隔离采集';
+  trigger.style.cssText = 'position:fixed;top:24px;left:0;z-index:9999';
+  trigger.onclick = () => {
+    // 只检查本窗口中的固定合成内容；UIA 不一定将相邻文本暴露为同一标签。
+    const captureStatus = document.createElement('div');
+    captureStatus.textContent = '隔离采集检查中';
+    captureStatus.style.cssText = 'position:fixed;top:48px;left:0;z-index:9999;background:white;color:black';
+    document.body.appendChild(captureStatus);
+    let attempts = 0;
+    const timer = setInterval(() => {
+      const input = document.querySelector('textarea[aria-label="原始需求"]');
+      const title = input?.closest('.editor-card')?.querySelector('.card-title');
+      if (input?.value === '隔离采集：保留用户原意。' && title?.textContent.includes('来源：剪贴板')) {
+        captureStatus.textContent = '隔离采集来源检查通过';
+        clearInterval(timer);
+      } else if (++attempts >= 100) {
+        captureStatus.textContent = '隔离采集来源检查失败';
+        clearInterval(timer);
+      }
+    }, 100);
+    void window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'promptly-private-trigger', payload: null });
+  };
+  document.body.appendChild(trigger);
 })();
 "#;
 
