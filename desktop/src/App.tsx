@@ -41,6 +41,9 @@ export default function App() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [shortcutInput, setShortcutInput] = useState('');
   const requestVersion = useRef(0);
+  const activeTicket = useRef<number | null>(null);
+  const pendingBegin = useRef<number | null>(null);
+  const latestCaptureTicket = useRef(0);
   const editVersion = useRef(0);
   const originalEditVersion = useRef(0);
   const editorSession = useRef<number | null>(null);
@@ -82,6 +85,16 @@ export default function App() {
   function markOriginalEdit() { originalEditVersion.current++; syncEditorVersions(); }
   function markResultEdit() { editVersion.current++; syncEditorVersions(); }
 
+  // 只使已确认票据更旧的请求失效，避免迟到通知取消正在启动的新手动请求。
+  function supersedeOlderRequest(ticket: number | undefined) {
+    if (!Number.isSafeInteger(ticket) || ticket! <= 0) return;
+    latestCaptureTicket.current = Math.max(latestCaptureTicket.current, ticket!);
+    if (pendingBegin.current !== null || activeTicket.current === null || ticket! <= activeTicket.current) return;
+    requestVersion.current++;
+    activeTicket.current = null;
+    setBusy(false); setAutoCopying(false);
+  }
+
   useEffect(() => { void ensureEditorSession().catch(() => {}); }, []);
 
   useEffect(() => {
@@ -96,7 +109,8 @@ export default function App() {
   useEffect(() => {
     let disposed = false;
     // 先订阅事件再读取待处理槽，避免快捷键恰好发生在页面初始化期间。
-    const receive = async () => {
+    const receive = async (ticket?: number) => {
+      supersedeOlderRequest(ticket);
       const request = requestVersion.current;
       const originalEdit = originalEditVersion.current;
       const startedBeforeRead = captureStart.current;
@@ -130,12 +144,13 @@ export default function App() {
     // 先订阅开始事件，再订阅采集结果并读取待处理槽。
     void listen<number>('promptly-capture-start', (event) => {
       if (!captureStart.current || event.payload > captureStart.current.ticket) {
+        supersedeOlderRequest(event.payload);
         captureStart.current = { ticket: event.payload, originalEdit: originalEditVersion.current };
       }
     }).then((stop) => {
       if (disposed) { stop(); return; }
       unlistenStart = stop;
-      return listen('promptly-capture', receive);
+      return listen<number>('promptly-capture', (event) => receive(event?.payload));
     }).then((stop) => {
       if (!stop) return;
       if (disposed) stop();
@@ -150,6 +165,7 @@ export default function App() {
     // 窗口隐藏时后端已取消请求；同步重置界面，重新打开后不会停留在等待状态。
     void listen('promptly-cancel', () => {
       requestVersion.current++;
+      activeTicket.current = null; pendingBegin.current = null;
       setBusy(false);
       setAutoCopying(false);
       setNotice('已取消；已发送的请求无法撤回。');
@@ -162,6 +178,7 @@ export default function App() {
   async function optimize(input = originalRef.current, chosen = modeRef.current, marker: ClipboardMarker | null = null, capture: Captured | null = null, captureOriginalEdit = originalEditVersion.current) {
     if (!input.trim()) { setNotice('请先输入需要优化的文字'); return; }
     const request = ++requestVersion.current;
+    pendingBegin.current = request; activeTicket.current = null;
     const baselineResult = capture?.editor_baseline?.session === editorSession.current ? capture?.editor_baseline?.result_revision : undefined;
     // 快捷键从采集开始计算编辑版本；基准未知时保守保留已有结果。
     const edit = capture && resultRef.current && !Number.isSafeInteger(baselineResult)
@@ -171,6 +188,9 @@ export default function App() {
     try {
       const start = await invoke<OperationStart>('begin_operation', { fromCapture: !!capture, clipboardMarker: marker, captureTicket: capture?.ticket ?? null });
       if (request !== requestVersion.current) return;
+      // 启动响应可能迟到；如果更新的快捷键已触发，不再发起旧模型请求。
+      if (latestCaptureTicket.current > start.ticket) return;
+      pendingBegin.current = null; activeTicket.current = start.ticket;
       if (capture && captureOriginalEdit !== originalEditVersion.current) {
         setNotice('已保留手动输入，快捷键采集结果未使用。');
         return;
@@ -205,7 +225,7 @@ export default function App() {
     } catch (error) {
       if (request === requestVersion.current) setNotice(message(error));
     } finally {
-      if (request === requestVersion.current) setBusy(false);
+      if (request === requestVersion.current) { pendingBegin.current = null; activeTicket.current = null; setBusy(false); }
     }
   }
 
@@ -246,6 +266,7 @@ export default function App() {
 
   async function cancel() {
     const version = ++requestVersion.current;
+    activeTicket.current = null; pendingBegin.current = null;
     setBusy(true);
     try { await invoke('cancel_operation'); if (version === requestVersion.current) setNotice('已取消；已发送的请求无法撤回。'); }
     catch (error) { if (version === requestVersion.current) setNotice(message(error)); }
@@ -318,6 +339,7 @@ export default function App() {
   // 切换记录会替换整个工作区，先使旧请求失效，再允许发起新的请求。
   async function openHistory(item: HistoryItem) {
     const version = ++requestVersion.current;
+    activeTicket.current = null; pendingBegin.current = null;
     editVersion.current++;
     markOriginalEdit();
     setBusy(true); setCandidate(null); setCopied(false); setNotice('');

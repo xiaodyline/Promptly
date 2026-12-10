@@ -109,6 +109,92 @@ describe('优化工作区', () => {
     expect(calls.invoke.mock.calls.some(([command]) => command === 'auto_copy')).toBe(false);
   });
 
+  it.each([true, false])('新快捷键采集失败时解除旧等待，开始通知送达：%s', async (hasStartNotice) => {
+    let started: ((event: { payload: number }) => void) | undefined;
+    let receive: ((event?: { payload: number }) => Promise<void>) | undefined;
+    let polls = 0;
+    const old = deferred<ReturnType<typeof result>>();
+    calls.listen.mockImplementation((event: string, handler: typeof started | typeof receive) => {
+      if (event === 'promptly-capture-start') started = handler as typeof started;
+      if (event === 'promptly-capture') receive = handler as typeof receive;
+      return Promise.resolve(() => {});
+    });
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'take_capture') return ++polls === 1 ? Promise.resolve(null) : Promise.reject('剪贴板为空，请先复制文字');
+      if (command === 'optimize') return old.promise;
+      return fallback(command);
+    });
+    render(<App />);
+    await waitFor(() => expect(polls).toBe(1));
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '旧请求原文' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect(calls.invoke.mock.calls.some(([command]) => command === 'optimize')).toBe(true));
+    if (hasStartNotice) act(() => { started!({ payload: 2 }); });
+    await act(async () => { await receive!({ payload: 2 }); });
+    expect(screen.getByRole('status').textContent).toContain('剪贴板为空');
+    expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).readOnly).toBe(false);
+    expect(screen.getByRole('button', { name: /开始优化/ }).hasAttribute('disabled')).toBe(false);
+    await act(async () => { old.resolve(result('失效结果')); });
+    expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('');
+    expect(calls.invoke.mock.calls.some(([command]) => command === 'auto_copy')).toBe(false);
+  });
+
+  it('旧采集通知迟到时不会取消正在启动的新手动请求', async () => {
+    let started: ((event: { payload: number }) => void) | undefined;
+    let receive: ((event?: { payload: number }) => Promise<void>) | undefined;
+    let polls = 0;
+    const begin = deferred<{ ticket: number; clipboard_marker: null }>();
+    calls.listen.mockImplementation((event: string, handler: typeof started | typeof receive) => {
+      if (event === 'promptly-capture-start') started = handler as typeof started;
+      if (event === 'promptly-capture') receive = handler as typeof receive;
+      return Promise.resolve(() => {});
+    });
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'take_capture') return ++polls === 1 ? Promise.resolve(null) : Promise.reject('旧采集失败');
+      if (command === 'begin_operation') return begin.promise;
+      if (command === 'optimize') return Promise.resolve(result('新手动结果'));
+      return fallback(command);
+    });
+    render(<App />);
+    await waitFor(() => expect(polls).toBe(1));
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '新的手动输入' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect(calls.invoke.mock.calls.some(([command]) => command === 'begin_operation')).toBe(true));
+    act(() => { started!({ payload: 1 }); });
+    await act(async () => { await receive!({ payload: 1 }); });
+    await act(async () => { begin.resolve({ ticket: 2, clipboard_marker: null }); });
+    await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('新手动结果'));
+  });
+
+  it('旧请求的启动响应迟到时不覆盖新采集失败提示', async () => {
+    let receive: ((event?: { payload: number }) => Promise<void>) | undefined;
+    let polls = 0;
+    const begin = deferred<{ ticket: number; clipboard_marker: null }>();
+    calls.listen.mockImplementation((event: string, handler: typeof receive) => {
+      if (event === 'promptly-capture') receive = handler;
+      return Promise.resolve(() => {});
+    });
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'take_capture') return ++polls === 1 ? Promise.resolve(null) : Promise.reject('新采集失败');
+      if (command === 'begin_operation') return begin.promise;
+      if (command === 'optimize') return Promise.reject('旧请求已取消');
+      return fallback(command);
+    });
+    render(<App />);
+    await waitFor(() => expect(polls).toBe(1));
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '旧请求' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect(calls.invoke.mock.calls.some(([command]) => command === 'begin_operation')).toBe(true));
+    await act(async () => { await receive!({ payload: 2 }); });
+    await act(async () => { begin.resolve({ ticket: 1, clipboard_marker: null }); });
+    await waitFor(() => expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).readOnly).toBe(false));
+    expect(screen.getByRole('status').textContent).toContain('新采集失败');
+    expect(calls.invoke.mock.calls.some(([command]) => command === 'optimize')).toBe(false);
+  });
+
   it('取消后重新生成使用相同原文和新模式，旧响应不覆盖新结果', async () => {
     const old = deferred<ReturnType<typeof result>>();
     let ticket = 0;
@@ -450,9 +536,9 @@ describe('优化工作区', () => {
       return Promise.resolve(() => {});
     });
     const fallback = calls.invoke.getMockImplementation()!;
-    calls.invoke.mockImplementation((command: string, args: { ticket?: number } | undefined) => {
+    calls.invoke.mockImplementation((command: string, args: { captureTicket?: number } | undefined) => {
       if (command === 'take_capture') return Promise.resolve(++polls === 1 ? null : { text: '新的原文', source: '剪贴板', clipboard_marker: null, ticket: 2, editor_baseline: { session: 1, revision: 1, result_revision: resultRevision } });
-      if (command === 'begin_operation') return Promise.resolve({ ticket: args?.ticket ?? 1, clipboard_marker: null });
+      if (command === 'begin_operation') return Promise.resolve({ ticket: args?.captureTicket ?? 1, clipboard_marker: null });
       if (command === 'optimize') return Promise.resolve(result(++generated === 1 ? '原结果' : '新结果'));
       return fallback(command);
     });
@@ -480,8 +566,9 @@ describe('优化工作区', () => {
       return Promise.resolve(() => {});
     });
     const fallback = calls.invoke.getMockImplementation()!;
-    calls.invoke.mockImplementation((command: string) => {
+    calls.invoke.mockImplementation((command: string, args: { captureTicket?: number } | undefined) => {
       if (command === 'take_capture') return Promise.resolve(++polls === 1 ? null : { text: '新采集内容', source: '剪贴板', clipboard_marker: null, ticket: 8, editor_baseline: { session: 1, revision: 1 } });
+      if (command === 'begin_operation') return Promise.resolve({ ticket: args?.captureTicket ?? 1, clipboard_marker: null });
       if (command === 'optimize') return Promise.resolve(result('新结果'));
       return fallback(command);
     });

@@ -1157,7 +1157,8 @@ pub fn run() {
                             let _ = window.show();
                             let _ = window.set_focus();
                         }
-                        let _ = handle.emit("promptly-capture", ());
+                        // 结果通知携带票据，以便界面在开始通知丢失时仍可释放旧请求。
+                        let _ = handle.emit("promptly-capture", ticket);
                     });
                 })
                 .build(),
