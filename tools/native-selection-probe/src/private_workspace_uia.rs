@@ -23,6 +23,9 @@ use windows::{
                 IUIAutomationValuePattern, TreeScope_Descendants, UIA_InvokePatternId,
                 UIA_ValuePatternId,
             },
+            Input::KeyboardAndMouse::{
+                MOD_ALT, MOD_CONTROL, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_F24,
+            },
             WindowsAndMessaging::{GetWindowTextW, GetWindowThreadProcessId},
         },
     },
@@ -230,6 +233,53 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
                 std::thread::sleep(Duration::from_millis(150));
             }
             println!("真实 WebView 模型设置与 IPC 保存通过");
+            // 父进程持有 F22；先验证冲突提示，再验证真实 IPC 更换为 F23。
+            let shortcut = find_editor(&automation, &root, "快捷键")?
+                .ok_or_else(|| error("未找到快捷键输入框"))?;
+            shortcut.SetValue(&BSTR::from("Ctrl+Alt+Shift+F22"))?;
+            find_button(&automation, &root, "保存快捷键")?
+                .ok_or_else(|| error("未找到快捷键保存按钮"))?
+                .Invoke()?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if find(&automation, &root, "快捷键无效或已被其他应用占用")?.is_some()
+                {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(error("未观察到快捷键冲突提示"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // 冲突后旧快捷键仍应被应用持有；意外注册成功时立即释放探针自己的注册。
+            match RegisterHotKey(
+                None,
+                0x5a13,
+                MOD_CONTROL | MOD_ALT | MOD_SHIFT,
+                u32::from(VK_F24.0),
+            ) {
+                Err(error) if error.code().0 as u32 & 0xffff == 1409 => (),
+                Ok(()) => {
+                    let _ = UnregisterHotKey(None, 0x5a13);
+                    return Err(error("快捷键冲突后旧快捷键未保留"));
+                }
+                Err(error) => return Err(error),
+            }
+            shortcut.SetValue(&BSTR::from("Ctrl+Alt+Shift+F23"))?;
+            find_button(&automation, &root, "保存快捷键")?
+                .ok_or_else(|| error("未找到快捷键保存按钮"))?
+                .Invoke()?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if find(&automation, &root, "快捷键已更新")?.is_some() {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(error("未观察到快捷键更新提示"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            println!("真实界面快捷键冲突提示与更换成功");
             // 固定合成值只在测试实现的内存中生效，不读取或保存用户真实密钥。
             let key_input = find_editor(&automation, &root, "API Key")?
                 .ok_or_else(|| error("未找到测试 Key 输入框"))?;

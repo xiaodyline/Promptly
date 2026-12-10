@@ -27,7 +27,8 @@ use windows::{
         },
         UI::{
             Input::KeyboardAndMouse::{
-                MOD_ALT, MOD_CONTROL, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_F24,
+                MOD_ALT, MOD_CONTROL, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_F22, VK_F23,
+                VK_F24,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, GetWindowTextW, GetWindowThreadProcessId,
@@ -449,11 +450,6 @@ unsafe fn run_on_desktop(desktop: HDESK, desktop_name: &str) -> windows::core::R
             std::thread::sleep(Duration::from_millis(100));
         };
         println!("真实 Tauri 窗口可见，快捷键注册成功（测试时禁用托盘和采集）");
-        let workspace_error =
-            check_workspace(&root, desktop_name, window, process.dwProcessId, child.job).err();
-        if let Some(reason) = &workspace_error {
-            println!("工作台 UIA 仍未验证：{reason}");
-        }
         let probe = TestWindow(CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("STATIC"),
@@ -469,6 +465,9 @@ unsafe fn run_on_desktop(desktop: HDESK, desktop_name: &str) -> windows::core::R
             None,
         )?);
         let modifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
+        // 只在测试期间占用一组罕用快捷键，模拟其他程序造成的冲突。
+        RegisterHotKey(Some(probe.0), 0x5a12, modifiers, u32::from(VK_F22.0))?;
+        let occupied = Registration(probe.0, 0x5a12);
         match RegisterHotKey(Some(probe.0), 0x5a10, modifiers, u32::from(VK_F24.0)) {
             Err(error) if error.code().0 as u32 & 0xffff == 1409 => {
                 println!("应用运行时，重复注册被系统拒绝")
@@ -476,6 +475,22 @@ unsafe fn run_on_desktop(desktop: HDESK, desktop_name: &str) -> windows::core::R
             Ok(()) => {
                 let _registration = Registration(probe.0, 0x5a10);
                 return Err(error("应用运行时未检测到快捷键冲突"));
+            }
+            Err(error) => return Err(error),
+        }
+        check_workspace(&root, desktop_name, window, process.dwProcessId, child.job)
+            .map_err(|reason| error(&format!("工作台检查未通过：{reason}")))?;
+        drop(occupied);
+        // 界面改为 F23 后，旧组合应释放，新组合仍由应用持有。
+        RegisterHotKey(Some(probe.0), 0x5a10, modifiers, u32::from(VK_F24.0))?;
+        drop(Registration(probe.0, 0x5a10));
+        match RegisterHotKey(Some(probe.0), 0x5a10, modifiers, u32::from(VK_F23.0)) {
+            Err(error) if error.code().0 as u32 & 0xffff == 1409 => {
+                println!("界面更换后旧快捷键已释放，新快捷键由应用持有")
+            }
+            Ok(()) => {
+                let _registration = Registration(probe.0, 0x5a10);
+                return Err(error("应用未持有新快捷键"));
             }
             Err(error) => return Err(error),
         }
@@ -503,16 +518,11 @@ unsafe fn run_on_desktop(desktop: HDESK, desktop_name: &str) -> windows::core::R
         }
         println!("关闭窗口后隐藏，应用进程继续运行");
         drop(child);
-        RegisterHotKey(Some(probe.0), 0x5a11, modifiers, u32::from(VK_F24.0))?;
+        RegisterHotKey(Some(probe.0), 0x5a11, modifiers, u32::from(VK_F23.0))?;
         drop(Registration(probe.0, 0x5a11));
         println!("测试进程退出后，快捷键可重新注册并释放");
         drop(probe);
         drop(log);
-        if let Some(reason) = workspace_error {
-            return Err(error(&format!(
-                "窗口生命周期已通过，但工作台检查未通过：{reason}"
-            )));
-        }
         Ok(())
     }
 }
