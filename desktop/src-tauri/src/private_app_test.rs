@@ -1,6 +1,10 @@
 //! 非激活桌面上的一次性窗口测试入口，仅用于调试构建。
 use crate::credentials::CredentialStore;
-use std::{io::Write, path::PathBuf};
+use std::{
+    io::Write,
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use windows::Win32::{
     Foundation::HANDLE,
     System::{
@@ -135,18 +139,38 @@ pub fn checkpoint(root: &Option<PathBuf>, text: &str) {
     }
 }
 
-/// 测试程序绝不读取真实 Key 或发出模型请求。
-pub struct NoCredentials;
-impl CredentialStore for NoCredentials {
-    fn save(&self, _: &str) -> Result<(), String> {
-        Err("测试环境不支持保存 Key".into())
-    }
-    fn read(&self) -> Result<Option<String>, String> {
-        Ok(None)
-    }
-    fn delete(&self) -> Result<(), String> {
+const SYNTHETIC_KEY: &str = "promptly-synthetic-key";
+
+/// 测试凭据只接受固定合成值并保存在内存；从不读取真实 Key。
+#[derive(Default)]
+pub struct TestCredentials(AtomicBool);
+impl CredentialStore for TestCredentials {
+    fn save(&self, key: &str) -> Result<(), String> {
+        if key != SYNTHETIC_KEY {
+            return Err("测试环境只接受固定合成 Key".into());
+        }
+        self.0.store(true, Ordering::SeqCst);
         Ok(())
     }
+    fn read(&self) -> Result<Option<String>, String> {
+        Ok(self.0.load(Ordering::SeqCst).then(|| SYNTHETIC_KEY.into()))
+    }
+    fn delete(&self) -> Result<(), String> {
+        self.0.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// 只返回固定合成结果，不执行网络请求；仍使用产品的请求与响应校验。
+pub fn synthetic_result(
+    model: &str,
+    original: &str,
+    mode: &str,
+) -> Result<crate::model::Optimized, String> {
+    crate::model::request_body(model, original, mode)?;
+    crate::model::parse_response(
+        &serde_json::json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{\"optimized_text\":\"模拟整理后的需求\",\"questions\":[\"测试待确认项\"]}"}]}]}),
+    )
 }
 
 #[cfg(test)]
@@ -154,11 +178,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_credentials_never_store_or_return_a_key() {
-        let store = NoCredentials;
+    fn test_credentials_accept_only_the_fixed_synthetic_key() {
+        let store = TestCredentials::default();
         assert!(store.save("synthetic-test-key").is_err());
         assert!(store.read().unwrap().is_none());
+        store.save(SYNTHETIC_KEY).unwrap();
+        assert_eq!(store.read().unwrap().as_deref(), Some(SYNTHETIC_KEY));
+        assert!(store.save("another-key").is_err());
+        assert_eq!(store.read().unwrap().as_deref(), Some(SYNTHETIC_KEY));
         store.delete().unwrap();
         assert!(store.read().unwrap().is_none());
+    }
+
+    #[test]
+    fn synthetic_result_uses_the_same_input_and_output_validation() {
+        assert!(synthetic_result("", "需求", "polish").is_err());
+        assert!(synthetic_result("test-model", "需求", "unknown").is_err());
+        let result = synthetic_result("test-model", "需求", "polish").unwrap();
+        assert_eq!(result.optimized_text, "模拟整理后的需求");
+        assert_eq!(result.questions, ["测试待确认项"]);
     }
 }

@@ -853,6 +853,13 @@ async fn optimize(
     if !state.requests.revision.is_current(ticket)? {
         return Err("请求已取消或被新请求取代".into());
     }
+    #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+    let result = if std::env::var_os("PROMPTLY_PRIVATE_APP_DESKTOP").is_some() {
+        private_app_test::synthetic_result(&settings.model, &original, &mode)?
+    } else {
+        model::optimize(&key, &settings.model, &original, &mode).await?
+    };
+    #[cfg(not(all(debug_assertions, feature = "private-desktop-test")))]
     let result = model::optimize(&key, &settings.model, &original, &mode).await?;
     let (history_id, history_warning) = state
         .requests
@@ -1031,7 +1038,7 @@ pub fn run() {
             let shortcut = store.settings().map_err(std::io::Error::other)?.shortcut;
             #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
             let credentials: Arc<dyn credentials::CredentialStore> = if testing {
-                Arc::new(private_app_test::NoCredentials)
+                Arc::new(private_app_test::TestCredentials::default())
             } else {
                 Arc::new(credentials::WindowsCredentials::default())
             };

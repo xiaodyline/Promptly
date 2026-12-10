@@ -98,9 +98,11 @@ unsafe fn find_editor(
         let items = root.FindAll(TreeScope_Descendants, &automation.CreateTrueCondition()?)?;
         for index in 0..items.Length()?.min(3000) {
             let element = items.GetElement(index)?;
-            if element.CurrentName().is_ok_and(|name| name == expected)
-                && let Ok(pattern) =
-                    element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            if element.CurrentName().is_ok_and(|name| {
+                name == expected
+                    || (expected == "API Key" && name.to_string().starts_with(expected))
+            }) && let Ok(pattern) =
+                element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             {
                 return Ok(Some(pattern));
             }
@@ -228,6 +230,108 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
                 std::thread::sleep(Duration::from_millis(150));
             }
             println!("真实 WebView 模型设置与 IPC 保存通过");
+            // 固定合成值只在测试实现的内存中生效，不读取或保存用户真实密钥。
+            let key_input = find_editor(&automation, &root, "API Key")?
+                .ok_or_else(|| error("未找到测试 Key 输入框"))?;
+            key_input.SetValue(&BSTR::from("promptly-synthetic-key"))?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let save_key = loop {
+                if let Some(button) = find_button(&automation, &root, "保存 Key")? {
+                    break button;
+                }
+                if Instant::now() >= deadline {
+                    return Err(error("测试 Key 保存按钮不可用"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            save_key.Invoke()?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if find(&automation, &root, "API Key 已安全保存")?.is_some() {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(error("未观察到合成 Key 保存状态"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            println!("合成 Key 已由测试实现接收");
+            find_button(&automation, &root, "工作台")?
+                .ok_or_else(|| error("未找到工作台入口"))?
+                .Invoke()?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let generate = loop {
+                if let Some(button) = find_button(&automation, &root, "开始优化")? {
+                    break button;
+                }
+                if Instant::now() >= deadline {
+                    return Err(error("未找到模拟生成按钮"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            generate.Invoke()?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let result = loop {
+                if let Some(pattern) = find_editor(&automation, &root, "优化结果")?
+                    && pattern
+                        .CurrentValue()
+                        .is_ok_and(|text| text == "模拟整理后的需求")
+                    && pattern
+                        .CurrentIsReadOnly()
+                        .is_ok_and(|readonly| !readonly.as_bool())
+                    && find(&automation, &root, "请手动复制")?.is_some()
+                {
+                    break pattern;
+                }
+                if Instant::now() >= deadline {
+                    return Err(error("未观察到合成优化结果"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            if find(&automation, &root, "测试待确认项")?.is_none() {
+                return Err(error("未显示合成待确认项"));
+            }
+            println!("合成结果与待确认项已显示");
+            result.SetValue(&BSTR::from("用户编辑的合成结果"))?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let undo = loop {
+                if let Some(button) = find_button(&automation, &root, "撤销")? {
+                    break button;
+                }
+                if Instant::now() >= deadline {
+                    return Err(error("撤销按钮不可用"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            undo.Invoke()?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if result.CurrentValue()? == "模拟整理后的需求" {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(error("合成结果撤销失败"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            println!("结果编辑撤销成功");
+            let copy =
+                find_button(&automation, &root, "复制")?.ok_or_else(|| error("未找到复制按钮"))?;
+            copy.Invoke()?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if find(&automation, &root, "测试环境禁止复制")?.is_some() {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(error("未显示注入的复制失败"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if result.CurrentValue()? != "模拟整理后的需求" {
+                return Err(error("复制失败后结果未保留"));
+            }
+            println!("真实 WebView 合成生成、待确认项、撤销和复制失败保留通过；未调用网络");
             Ok(())
         })();
         CoUninitialize();
