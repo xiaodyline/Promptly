@@ -43,6 +43,7 @@ export default function App() {
   const requestVersion = useRef(0);
   const editVersion = useRef(0);
   const originalEditVersion = useRef(0);
+  const captureStart = useRef<{ ticket: number; originalEdit: number } | null>(null);
   const modeRef = useRef<Mode>(mode);
   const originalRef = useRef(original);
   const resultRef = useRef(result);
@@ -67,23 +68,41 @@ export default function App() {
     const receive = async () => {
       const request = requestVersion.current;
       const originalEdit = originalEditVersion.current;
+      const startedBeforeRead = captureStart.current;
       try {
         const captured = await invoke<Captured | null>('take_capture');
         if (!captured || disposed || request !== requestVersion.current) return;
+        const started = captureStart.current;
+        const captureEdit = started?.ticket === captured.ticket ? started.originalEdit : originalEdit;
+        if (started?.ticket === captured.ticket) captureStart.current = null;
         // 用户已开始手动编辑时，迟到的采集既不能覆盖输入，也不能自动发送。
-        if (originalEdit !== originalEditVersion.current) {
+        if (originalEdit !== originalEditVersion.current || captureEdit !== originalEditVersion.current) {
           setNotice('已保留手动输入，快捷键采集结果未使用。');
           return;
         }
-        void optimize(captured.text, modeRef.current, captured.clipboard_marker, captured, originalEdit);
-      } catch (error) { if (!disposed && request === requestVersion.current && originalEdit === originalEditVersion.current) setNotice(message(error)); }
+        void optimize(captured.text, modeRef.current, captured.clipboard_marker, captured, captureEdit);
+      } catch (error) {
+        if (captureStart.current === startedBeforeRead) captureStart.current = null;
+        if (!disposed && request === requestVersion.current && originalEdit === originalEditVersion.current && (!startedBeforeRead || startedBeforeRead.originalEdit === originalEditVersion.current)) setNotice(message(error));
+      }
     };
     let unlisten: (() => void) | undefined;
-    void listen('promptly-capture', receive).then((stop) => {
+    let unlistenStart: (() => void) | undefined;
+    // 先订阅开始事件，再订阅采集结果并读取待处理槽。
+    void listen<number>('promptly-capture-start', (event) => {
+      if (!captureStart.current || event.payload > captureStart.current.ticket) {
+        captureStart.current = { ticket: event.payload, originalEdit: originalEditVersion.current };
+      }
+    }).then((stop) => {
+      if (disposed) { stop(); return; }
+      unlistenStart = stop;
+      return listen('promptly-capture', receive);
+    }).then((stop) => {
+      if (!stop) return;
       if (disposed) stop();
       else { unlisten = stop; void receive(); }
     }).catch((error) => setNotice(message(error)));
-    return () => { disposed = true; unlisten?.(); };
+    return () => { disposed = true; unlisten?.(); unlistenStart?.(); };
   }, []);
 
   useEffect(() => {

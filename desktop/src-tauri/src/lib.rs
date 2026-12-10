@@ -999,6 +999,8 @@ pub fn run() {
                     let Ok((ticket, revision)) = state.requests.advance() else {
                         return;
                     };
+                    // 先通知界面记录原文编辑版本，采集期间的新输入不能被迟到结果覆盖。
+                    let _ = app.emit("promptly-capture-start", ticket);
                     std::thread::spawn(move || {
                         let value = capture::capture(hwnd, sequence, true, || {
                             handle

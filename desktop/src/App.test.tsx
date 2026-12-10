@@ -309,6 +309,55 @@ describe('优化工作区', () => {
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('已保留手动输入'));
   });
 
+  it('快捷键触发后采集尚未完成时手动输入，不使用迟到内容', async () => {
+    let started: ((event: { payload: number }) => void) | undefined;
+    let receive: (() => Promise<void>) | undefined;
+    let polls = 0;
+    calls.listen.mockImplementation((event: string, handler: typeof started | typeof receive) => {
+      if (event === 'promptly-capture-start') started = handler as typeof started;
+      if (event === 'promptly-capture') receive = handler as typeof receive;
+      return Promise.resolve(() => {});
+    });
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'take_capture') return Promise.resolve(++polls === 1 ? null : { text: '较早的采集', source: '剪贴板', clipboard_marker: null, ticket: 7 });
+      return fallback(command);
+    });
+    render(<App />);
+    await waitFor(() => expect(polls).toBe(1));
+    expect(started).toBeDefined();
+    act(() => { started!({ payload: 7 }); });
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '采集期间输入' } });
+    await act(async () => { await receive!(); });
+    expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).value).toBe('采集期间输入');
+    expect(calls.invoke.mock.calls.some(([command]) => command === 'begin_operation' || command === 'optimize')).toBe(false);
+  });
+
+  it('手动编辑后再次主动触发快捷键，采用最新一次采集', async () => {
+    let started: ((event: { payload: number }) => void) | undefined;
+    let receive: (() => Promise<void>) | undefined;
+    let polls = 0;
+    calls.listen.mockImplementation((event: string, handler: typeof started | typeof receive) => {
+      if (event === 'promptly-capture-start') started = handler as typeof started;
+      if (event === 'promptly-capture') receive = handler as typeof receive;
+      return Promise.resolve(() => {});
+    });
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'take_capture') return Promise.resolve(++polls === 1 ? null : { text: '新采集内容', source: '剪贴板', clipboard_marker: null, ticket: 8 });
+      if (command === 'optimize') return Promise.resolve(result('新结果'));
+      return fallback(command);
+    });
+    render(<App />);
+    await waitFor(() => expect(polls).toBe(1));
+    act(() => { started!({ payload: 7 }); });
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '手动编辑' } });
+    act(() => { started!({ payload: 8 }); started!({ payload: 7 }); });
+    await act(async () => { await receive!(); });
+    await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('新结果'));
+    expect(calls.invoke.mock.calls.find(([command]) => command === 'optimize')?.[1]?.original).toBe('新采集内容');
+  });
+
   it('再次触发快捷键后，旧请求的迟到结果不会覆盖或复制', async () => {
     let receive: (() => Promise<void>) | undefined;
     let polls = 0;
