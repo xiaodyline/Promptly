@@ -42,6 +42,7 @@ export default function App() {
   const [shortcutInput, setShortcutInput] = useState('');
   const requestVersion = useRef(0);
   const editVersion = useRef(0);
+  const originalEditVersion = useRef(0);
   const modeRef = useRef<Mode>(mode);
   const originalRef = useRef(original);
   const resultRef = useRef(result);
@@ -65,11 +66,17 @@ export default function App() {
     // 先订阅事件再读取待处理槽，避免快捷键恰好发生在页面初始化期间。
     const receive = async () => {
       const request = requestVersion.current;
+      const originalEdit = originalEditVersion.current;
       try {
         const captured = await invoke<Captured | null>('take_capture');
         if (!captured || disposed || request !== requestVersion.current) return;
-        void optimize(captured.text, modeRef.current, captured.clipboard_marker, captured);
-      } catch (error) { if (!disposed && request === requestVersion.current) setNotice(message(error)); }
+        // 用户已开始手动编辑时，迟到的采集既不能覆盖输入，也不能自动发送。
+        if (originalEdit !== originalEditVersion.current) {
+          setNotice('已保留手动输入，快捷键采集结果未使用。');
+          return;
+        }
+        void optimize(captured.text, modeRef.current, captured.clipboard_marker, captured, originalEdit);
+      } catch (error) { if (!disposed && request === requestVersion.current && originalEdit === originalEditVersion.current) setNotice(message(error)); }
     };
     let unlisten: (() => void) | undefined;
     void listen('promptly-capture', receive).then((stop) => {
@@ -94,7 +101,7 @@ export default function App() {
   }, []);
 
   // 新请求取代旧请求；生成期间发生的编辑不会被迟到结果覆盖。
-  async function optimize(input = originalRef.current, chosen = modeRef.current, marker: ClipboardMarker | null = null, capture: Captured | null = null) {
+  async function optimize(input = originalRef.current, chosen = modeRef.current, marker: ClipboardMarker | null = null, capture: Captured | null = null, captureOriginalEdit = originalEditVersion.current) {
     if (!input.trim()) { setNotice('请先输入需要优化的文字'); return; }
     const request = ++requestVersion.current;
     const edit = editVersion.current;
@@ -103,6 +110,10 @@ export default function App() {
     try {
       const start = await invoke<OperationStart>('begin_operation', { fromCapture: !!capture, clipboardMarker: marker, captureTicket: capture?.ticket ?? null });
       if (request !== requestVersion.current) return;
+      if (capture && captureOriginalEdit !== originalEditVersion.current) {
+        setNotice('已保留手动输入，快捷键采集结果未使用。');
+        return;
+      }
       // 票据已通过后端校验后才替换原文，避免过期采集覆盖较新的手动输入。
       if (capture) {
         setOriginal(snapshot); originalRef.current = snapshot;
@@ -274,7 +285,7 @@ export default function App() {
       {section === 'workspace' && <>
         <div className="mode-row"><div><strong>优化方式</strong><p>选择适合当前内容的处理方式</p></div><div className="segmented" aria-label="优化方式"><button className={mode === 'concise' ? 'selected' : ''} onClick={() => setMode('concise')}>简洁</button><button className={mode === 'polish' ? 'selected' : ''} onClick={() => setMode('polish')}>润色</button></div></div>
         <div className="editor-grid">
-          <section className="editor-card"><div className="card-title"><div><strong>原始需求</strong><span>来源：{source}</span></div><span>{original.length} 字</span></div><textarea aria-label="原始需求" value={original} readOnly={busy} onChange={(event) => { setOriginal(event.target.value); setSource('手动输入'); }} placeholder="例如：按快捷键后润色选中的文字，并支持撤销……" /></section>
+          <section className="editor-card"><div className="card-title"><div><strong>原始需求</strong><span>来源：{source}</span></div><span>{original.length} 字</span></div><textarea aria-label="原始需求" value={original} readOnly={busy} onChange={(event) => { originalEditVersion.current++; originalRef.current = event.target.value; setOriginal(event.target.value); setSource('手动输入'); }} placeholder="例如：按快捷键后润色选中的文字，并支持撤销……" /></section>
           <section className="editor-card"><div className="card-title"><div><strong>优化结果</strong><span>{resultMode ? `由${resultMode === 'concise' ? '简洁' : '润色'}模式生成` : '生成后可继续编辑'}</span></div><div><button className="text-button" disabled={!undoAvailable || autoCopying} onClick={() => moveResultHistory('undo')}>撤销</button><button className="text-button" disabled={!redoAvailable || autoCopying} onClick={() => moveResultHistory('redo')}>重做</button><button className="text-button" disabled={!result || copying || autoCopying} onClick={copy}>{copying || autoCopying ? '复制中…' : copied ? '已复制' : '复制'}</button></div></div><textarea aria-label="优化结果" value={result} readOnly={autoCopying} onChange={(event) => editResult(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return; const key = event.key.toLowerCase(); if (key === 'z' || key === 'y') { event.preventDefault(); moveResultHistory(key === 'y' || event.shiftKey ? 'redo' : 'undo'); } }} placeholder="优化结果将在这里显示" />{questions.length > 0 && <div className="questions"><strong>待确认</strong>{questions.map((item, index) => <p key={index}>{item}</p>)}</div>}</section>
         </div>
         {candidate && <div className="candidate">新结果已准备好，现有编辑不会被覆盖。<button onClick={() => applyResult(candidate.result, candidate.mode)}>使用新结果</button></div>}
