@@ -141,6 +141,41 @@ pub fn checkpoint(root: &Option<PathBuf>, text: &str) {
 
 const SYNTHETIC_KEY: &str = "promptly-synthetic-key";
 
+// 只在已验证的隔离调试窗口注入；不读取剪贴板、不发网络请求或输出敏感值。
+pub const IPC_PROBE_JS: &str = r#"
+(async () => {
+  const status = document.createElement('div');
+  status.id = 'promptly-private-ipc-probe';
+  status.textContent = '隔离 IPC 检查中';
+  status.style.cssText = 'position:fixed;top:0;left:0;z-index:9999;background:white;color:black';
+  document.body.appendChild(status);
+  let publicSettings = false, deniedPlugin = false, missingCommand = false, blockedConnection = false;
+  try {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const settings = await invoke('get_settings');
+    publicSettings = typeof settings.key_configured === 'boolean' && !('key' in settings);
+    try { await invoke('plugin:global-shortcut|is_registered', { shortcut: 'Ctrl+Alt+Shift+F24' }); }
+    catch (error) { deniedPlugin = String(error).toLowerCase().includes('not allowed'); }
+    try { await invoke('read_secret'); }
+    catch (error) { missingCommand = String(error).toLowerCase().includes('not found'); }
+    // data: 请求不访问网络；只有观察到 CSP 事件才视为策略拒绝。
+    blockedConnection = await new Promise((resolve) => {
+      const timer = setTimeout(() => { document.removeEventListener('securitypolicyviolation', onViolation); resolve(false); }, 2000);
+      function onViolation(event) {
+        if (event.violatedDirective === 'connect-src' && event.blockedURI === 'data') {
+          clearTimeout(timer); document.removeEventListener('securitypolicyviolation', onViolation); resolve(true);
+        }
+      }
+      document.addEventListener('securitypolicyviolation', onViolation);
+      fetch('data:text/plain,promptly-csp-probe').catch(() => {});
+    });
+  } catch (_) {}
+  status.textContent = publicSettings && deniedPlugin && missingCommand && blockedConnection
+    ? '隔离 IPC 边界通过'
+    : `隔离 IPC 边界失败 设置:${publicSettings} 插件:${deniedPlugin} 命令:${missingCommand} 连接:${blockedConnection}`;
+})();
+"#;
+
 /// 测试凭据只接受固定合成值并保存在内存；从不读取真实 Key。
 #[derive(Default)]
 pub struct TestCredentials(AtomicBool);

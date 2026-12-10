@@ -1104,7 +1104,21 @@ pub fn run() {
     #[cfg(not(all(debug_assertions, feature = "private-desktop-test")))]
     let test_root: Option<std::path::PathBuf> = None;
     let testing = test_root.is_some();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+    let builder = if testing {
+        // 测试桌面校验通过后，才在本地页面加载完成时检查真实 IPC 权限。
+        builder.on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished
+                && allowed_navigation(payload.url(), true)
+            {
+                let _ = webview.eval(private_app_test::IPC_PROBE_JS);
+            }
+        })
+    } else {
+        builder
+    };
+    builder
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("navigation-guard")
                 .on_navigation(|_, url| allowed_navigation(url, cfg!(debug_assertions)))

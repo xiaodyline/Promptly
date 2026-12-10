@@ -166,6 +166,22 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
             println!("UIA 对象已创建");
             let root = automation.ElementFromHandle(hwnd)?;
             println!("已取得测试窗口 UIA 元素");
+            let ipc_deadline = Instant::now() + Duration::from_secs(6);
+            loop {
+                if find(&automation, &root, "隔离 IPC 边界通过")?.is_some() {
+                    println!(
+                        "真实 WebView：公开设置可读，未授权插件、未注册命令及 CSP 禁止的连接被拒绝"
+                    );
+                    break;
+                }
+                if find(&automation, &root, "隔离 IPC 边界失败")?.is_some() {
+                    return Err(error("真实 WebView IPC 边界检查失败"));
+                }
+                if Instant::now() >= ipc_deadline {
+                    return Err(error("未观察到真实 WebView IPC 检查结果"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             let deadline = Instant::now() + Duration::from_secs(6);
             let value = loop {
                 if let Some(pattern) = find_editor(&automation, &root, "原始需求")? {
