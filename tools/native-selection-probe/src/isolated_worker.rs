@@ -45,11 +45,37 @@ pub fn read(
         input_path,
         output_path,
         &serde_json::json!({"action":"read","track_marker":true}),
+        false,
     )?;
     if response["status"] != "ok" || response["text"] != expected {
         return Err("子进程读取结果不匹配或未通过隔离检查".into());
     }
     Ok(response["marker"].clone())
+}
+
+/// 在独立窗口站运行产品采集流程，核对预复制文本、来源和同一快照基准。
+pub fn capture(
+    station: &str,
+    job: HANDLE,
+    input_path: &Path,
+    output_path: &Path,
+    expected: &str,
+) -> Result<serde_json::Value, String> {
+    let response = call(
+        station,
+        job,
+        input_path,
+        output_path,
+        &serde_json::json!({}),
+        true,
+    )?;
+    if response["status"] != "ok"
+        || response["captured"]["text"] != expected
+        || response["captured"]["source"] != "剪贴板"
+    {
+        return Err("产品采集结果或来源不匹配".into());
+    }
+    Ok(response["captured"]["clipboard_marker"].clone())
 }
 
 /// 用读取时得到的基准请求自动复制固定的模拟结果。
@@ -70,6 +96,7 @@ pub fn write(
         input_path,
         output_path,
         &serde_json::json!({"action":"write","marker":marker,"text":text}),
+        false,
     )?;
     if response["status"] != "copied" {
         return Err("隔离剪贴板未通过自动复制检查".into());
@@ -84,6 +111,7 @@ fn call(
     input_path: &Path,
     output_path: &Path,
     request: &serde_json::Value,
+    full_capture: bool,
 ) -> Result<serde_json::Value, String> {
     let executable =
         std::env::var_os("PROMPTLY_ISOLATED_APP_PATH").ok_or("缺少 Promptly 测试程序")?;
@@ -98,21 +126,26 @@ fn call(
     let input_handle = HANDLE(input.as_raw_handle());
     let output_handle = HANDLE(output.as_raw_handle());
     let application: Vec<u16> = executable.encode_wide().chain(Some(0)).collect();
-    let mut command: Vec<u16> = format!(
-        "\"{}\" --promptly-clipboard-worker",
-        executable.to_string_lossy()
-    )
-    .encode_utf16()
-    .chain(Some(0))
-    .collect();
+    let action = if full_capture {
+        "--promptly-isolated-capture-test"
+    } else {
+        "--promptly-clipboard-worker"
+    };
+    let mut command: Vec<u16> = format!("\"{}\" {action}", executable.to_string_lossy())
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     let mut desktop: Vec<u16> = format!("{station}\\PromptlyNotepadTest")
         .encode_utf16()
         .chain(Some(0))
         .collect();
     let mut environment: Vec<_> = std::env::vars_os()
         .filter(|(key, _)| {
-            !key.to_string_lossy()
-                .eq_ignore_ascii_case("PROMPTLY_TEST_EXPECTED_STATION")
+            let name = key.to_string_lossy().to_ascii_uppercase();
+            name != "PROMPTLY_TEST_EXPECTED_STATION"
+                && name != "OPENAI_API_KEY"
+                && !name.starts_with("WEBVIEW2_")
+                && !name.starts_with("PROMPTLY_PRIVATE_")
         })
         .collect();
     environment.push(("PROMPTLY_TEST_EXPECTED_STATION".into(), station.into()));

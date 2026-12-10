@@ -14,6 +14,26 @@ fn selection_worker_rejects_missing_target() {
     assert!(response["text"].is_null());
 }
 
+// 调试采集入口必须先验证独立窗口站，拒绝时不能读取交互剪贴板。
+#[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+#[test]
+fn isolated_capture_rejects_unverified_stations() {
+    for station in [None, Some("WinSta0"), Some("promptly-unrelated-station")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_promptly"));
+        command.arg("--promptly-isolated-capture-test");
+        command.env_remove("PROMPTLY_TEST_EXPECTED_STATION");
+        if let Some(station) = station {
+            command.env("PROMPTLY_TEST_EXPECTED_STATION", station);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response["status"], "error");
+        assert_eq!(response["error"], "测试窗口站或焦点不匹配");
+        assert!(response.get("captured").is_none());
+    }
+}
+
 // 无效请求只返回错误，不应访问或修改真实系统剪贴板。
 #[test]
 fn clipboard_worker_rejects_invalid_request() {

@@ -426,6 +426,17 @@ unsafe fn verify_edit(
                     "Promptly 子进程 {label} 原文一致；可用自动复制基准：{}",
                     !marker.is_null()
                 );
+                let marker = crate::isolated_worker::capture(
+                    station,
+                    job,
+                    &assets.input,
+                    &assets.output,
+                    expected,
+                )
+                .map_err(|message| {
+                    windows::core::Error::new(windows::core::HRESULT(0x80004005u32 as i32), message)
+                })?;
+                println!("Promptly 实际剪贴板兜底 {label} 原文与来源一致");
                 crate::isolated_worker::write(
                     station,
                     job,

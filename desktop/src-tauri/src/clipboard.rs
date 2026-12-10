@@ -166,7 +166,7 @@ pub fn worker_main() -> bool {
 }
 
 #[cfg(debug_assertions)]
-fn matches_test_station(expected: &std::ffi::OsStr) -> bool {
+pub(crate) fn matches_test_station(expected: &std::ffi::OsStr) -> bool {
     use windows::Win32::System::StationsAndDesktops::{
         GetProcessWindowStation, GetUserObjectInformationW, UOI_NAME,
     };

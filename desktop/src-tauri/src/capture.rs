@@ -56,6 +56,23 @@ pub fn clipboard_sequence() -> Option<u32> {
 /// 判断当前进程是否作为隔离探针启动，并在完成后退出而不启动桌面界面。
 pub fn worker_main() -> bool {
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+    if args.get(1).map(String::as_str) == Some("--promptly-isolated-capture-test") {
+        // 测试入口只运行于独立非交互窗口站，校验失败时不读取剪贴板或启动窗口。
+        let allowed = std::env::var_os("PROMPTLY_TEST_EXPECTED_STATION")
+            .is_some_and(|station| clipboard::matches_test_station(&station));
+        let result = if allowed && foreground_window() == 0 {
+            capture(0, None, true, || false)
+        } else {
+            Err("测试窗口站或焦点不匹配".into())
+        };
+        let response = match result {
+            Ok(value) => serde_json::json!({"status":"ok","captured":value}),
+            Err(error) => serde_json::json!({"status":"error","error":error}),
+        };
+        println!("{response}");
+        return true;
+    }
     if args.get(1).map(String::as_str) != Some(WORKER_ARG) {
         return false;
     }

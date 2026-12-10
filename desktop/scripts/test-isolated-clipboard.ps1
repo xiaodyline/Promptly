@@ -19,7 +19,7 @@ try {
         } | Select-Object -Last 1
     }
     if (-not $artifact) { throw '无法找到隔离测试程序' }
-    $appMessages = & cargo build --manifest-path src-tauri/Cargo.toml --bin promptly --message-format=json
+    $appMessages = & cargo build --manifest-path src-tauri/Cargo.toml --bin promptly --features private-desktop-test --message-format=json
     if ($LASTEXITCODE -ne 0) { throw '无法编译剪贴板子进程' }
     $appArtifact = $appMessages | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
         $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'promptly' -and $_.executable
