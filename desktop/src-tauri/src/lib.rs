@@ -315,29 +315,87 @@ mod request_tests {
 
     #[derive(Default)]
     struct FakeShortcuts {
-        registered: Mutex<std::collections::HashSet<String>>,
+        registered: Mutex<std::collections::HashSet<Shortcut>>,
         fail_register: Mutex<Option<String>>,
         fail_unregister: Mutex<Option<String>>,
     }
 
     impl ShortcutRegistry for FakeShortcuts {
         fn is_registered(&self, shortcut: &str) -> bool {
-            self.registered.lock().unwrap().contains(shortcut)
+            shortcut
+                .parse::<Shortcut>()
+                .ok()
+                .is_some_and(|key| self.registered.lock().unwrap().contains(&key))
         }
         fn register(&self, shortcut: &str) -> Result<(), ()> {
             if self.fail_register.lock().unwrap().as_deref() == Some(shortcut) {
                 return Err(());
             }
-            self.registered.lock().unwrap().insert(shortcut.into());
-            Ok(())
+            let key = shortcut.parse::<Shortcut>().map_err(|_| ())?;
+            self.registered
+                .lock()
+                .unwrap()
+                .insert(key)
+                .then_some(())
+                .ok_or(())
         }
         fn unregister(&self, shortcut: &str) -> Result<(), ()> {
             if self.fail_unregister.lock().unwrap().as_deref() == Some(shortcut) {
                 return Err(());
             }
-            self.registered.lock().unwrap().remove(shortcut);
-            Ok(())
+            let key = shortcut.parse::<Shortcut>().map_err(|_| ())?;
+            self.registered
+                .lock()
+                .unwrap()
+                .remove(&key)
+                .then_some(())
+                .ok_or(())
         }
+    }
+
+    #[test]
+    fn equivalent_shortcut_spellings_do_not_register_a_duplicate() {
+        let state = AppState {
+            store: Store::open(std::path::Path::new(":memory:")).unwrap(),
+            credentials: Arc::new(credentials::WindowsCredentials::default()),
+            requests: RequestCoordinator::default(),
+            shortcut_error: Mutex::new(Some("旧状态".into())),
+            shortcut_update: Mutex::new(()),
+        };
+        let registry = FakeShortcuts::default();
+        let old = state.store.settings().unwrap().shortcut;
+        let equivalent = "Alt+Ctrl+Shift+P";
+        assert_eq!(
+            old.parse::<Shortcut>().unwrap(),
+            equivalent.parse::<Shortcut>().unwrap()
+        );
+        registry.register(&old).unwrap();
+        // 若误走注册逻辑，此次更新必须失败。
+        *registry.fail_register.lock().unwrap() = Some(equivalent.into());
+        assert_eq!(
+            update_shortcut(&registry, &state, equivalent)
+                .unwrap()
+                .shortcut,
+            equivalent
+        );
+        assert_eq!(state.store.settings().unwrap().shortcut, equivalent);
+        assert!(registry.is_registered(&old));
+        assert!(state.shortcut_error.lock().unwrap().is_none());
+
+        // 启动时注册失败后，同一组合换一种写法仍应尝试恢复注册。
+        registry.unregister(equivalent).unwrap();
+        *registry.fail_register.lock().unwrap() = None;
+        assert_eq!(
+            update_shortcut(&registry, &state, &old).unwrap().shortcut,
+            old
+        );
+        assert!(registry.is_registered(equivalent));
+
+        // 保存失败时仍保留原配置及原有注册，不注销或重复注册组合键。
+        state.store.0.lock().unwrap().execute_batch("CREATE TRIGGER reject_shortcut BEFORE UPDATE ON settings WHEN NEW.name = 'shortcut' BEGIN SELECT RAISE(FAIL, 'test'); END;").unwrap();
+        assert!(update_shortcut(&registry, &state, equivalent).is_err());
+        assert_eq!(state.store.settings().unwrap().shortcut, old);
+        assert!(registry.is_registered(&old));
     }
 
     #[test]
@@ -985,14 +1043,24 @@ fn update_shortcut(
     if next.is_empty() {
         return Err("请输入快捷键".into());
     }
-    if next == settings.shortcut {
-        if !registry.is_registered(next) {
+    // 不同书写顺序可能对应同一个系统组合键，不能重复注册后再注销原键。
+    let same_shortcut = next == settings.shortcut
+        || matches!(
+            (next.parse::<Shortcut>(), settings.shortcut.parse::<Shortcut>()),
+            (Ok(left), Ok(right)) if left == right
+        );
+    if same_shortcut {
+        if !registry.is_registered(&settings.shortcut) {
             registry
                 .register(next)
                 .map_err(|_| "快捷键无效或已被其他应用占用")?;
-            if let Ok(mut status) = state.shortcut_error.lock() {
-                *status = None;
-            }
+        }
+        if next != settings.shortcut {
+            state.store.save_shortcut(next)?;
+            settings.shortcut = next.into();
+        }
+        if let Ok(mut status) = state.shortcut_error.lock() {
+            *status = None;
         }
         return Ok(settings);
     }

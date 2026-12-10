@@ -253,7 +253,7 @@ unsafe fn check_workspace(
         if ResumeThread(worker.thread) == u32::MAX {
             return Err("无法继续 UIA 探针".into());
         }
-        if WaitForSingleObject(worker.process, 40000) != WAIT_OBJECT_0 {
+        if WaitForSingleObject(worker.process, 55000) != WAIT_OBJECT_0 {
             let partial = std::fs::read_to_string(&log_path).unwrap_or_default();
             return Err(format!("UIA 探针超时：{}", partial.trim()));
         }

@@ -316,6 +316,32 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
                 std::thread::sleep(Duration::from_millis(100));
             }
             println!("真实界面快捷键冲突提示与更换成功");
+            // 先关闭旧提示，确保下面看到的是本次等价组合保存的实际响应。
+            find_button(&automation, &root, "关闭提示")?
+                .ok_or_else(|| error("未找到提示关闭按钮"))?
+                .Invoke()?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while find(&automation, &root, "快捷键已更新")?.is_some() {
+                if Instant::now() >= deadline {
+                    return Err(error("旧快捷键提示未关闭"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            shortcut.SetValue(&BSTR::from("Alt+Ctrl+Shift+F23"))?;
+            find_button(&automation, &root, "保存快捷键")?
+                .ok_or_else(|| error("未找到快捷键保存按钮"))?
+                .Invoke()?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if find(&automation, &root, "快捷键已更新")?.is_some() {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(error("等价快捷键未能保存"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            println!("真实界面更改等价快捷键的书写顺序成功");
             // 固定合成值只在测试实现的内存中生效，不读取或保存用户真实密钥。
             let key_input = find_editor(&automation, &root, "API Key")?
                 .ok_or_else(|| error("未找到测试 Key 输入框"))?;

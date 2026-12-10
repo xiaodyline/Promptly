@@ -41,7 +41,7 @@ try {
     }
     $before = [PromptlyPrivateWindowSequence]::GetClipboardSequenceNumber()
     $process = [Diagnostics.Process]::Start($info)
-    $deadline = [DateTime]::UtcNow.AddSeconds(100)
+    $deadline = [DateTime]::UtcNow.AddSeconds(120)
     while (-not $process.WaitForExit(5000)) {
         if ([DateTime]::UtcNow -ge $deadline) { $process.Kill(); $process.WaitForExit(); throw '窗口探针超时' }
     }
