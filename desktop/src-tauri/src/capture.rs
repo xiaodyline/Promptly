@@ -345,48 +345,58 @@ fn inspect(hwnd: isize, selection: bool) -> windows::core::Result<WorkerResult> 
                     text: None,
                 });
             }
-            let pattern: IUIAutomationTextPattern =
-                match focused.GetCurrentPatternAs(UIA_TextPatternId) {
-                    Ok(value) => value,
-                    Err(_) => {
-                        return Ok(WorkerResult {
-                            status: "unsupported".into(),
-                            identity,
-                            text: None,
-                        });
-                    }
-                };
-            let ranges = pattern.GetSelection()?;
-            if ranges.Length()? != 1 {
+            read_selection(&focused, identity)
+        })();
+        CoUninitialize();
+        result
+    }
+}
+
+// 仅在调用方确认目标归属和非密码状态后读取；多选区及过长文本不交给模型。
+fn read_selection(
+    focused: &IUIAutomationElement,
+    identity: Vec<i32>,
+) -> windows::core::Result<WorkerResult> {
+    unsafe {
+        let pattern: IUIAutomationTextPattern = match focused.GetCurrentPatternAs(UIA_TextPatternId)
+        {
+            Ok(value) => value,
+            Err(_) => {
                 return Ok(WorkerResult {
                     status: "unsupported".into(),
                     identity,
                     text: None,
                 });
             }
-            let text = ranges
-                .GetElement(0)?
-                .GetText((MAX_TEXT + 1) as i32)?
-                .to_string();
-            let status = if text.len() > MAX_TEXT {
-                "too_long"
-            } else if text.trim().is_empty() {
-                "empty"
-            } else {
-                "selected"
-            };
-            Ok(WorkerResult {
-                status: status.into(),
+        };
+        let ranges = pattern.GetSelection()?;
+        if ranges.Length()? != 1 {
+            return Ok(WorkerResult {
+                status: "unsupported".into(),
                 identity,
-                text: if status == "selected" {
-                    Some(text)
-                } else {
-                    None
-                },
-            })
-        })();
-        CoUninitialize();
-        result
+                text: None,
+            });
+        }
+        let text = ranges
+            .GetElement(0)?
+            .GetText((MAX_TEXT + 1) as i32)?
+            .to_string();
+        let status = if text.len() > MAX_TEXT {
+            "too_long"
+        } else if text.trim().is_empty() {
+            "empty"
+        } else {
+            "selected"
+        };
+        Ok(WorkerResult {
+            status: status.into(),
+            identity,
+            text: if status == "selected" {
+                Some(text)
+            } else {
+                None
+            },
+        })
     }
 }
 
@@ -394,6 +404,88 @@ fn inspect(hwnd: isize, selection: bool) -> windows::core::Result<WorkerResult> 
 mod tests {
     use super::*;
     use std::{cell::Cell, collections::VecDeque, rc::Rc};
+
+    #[test]
+    fn reads_chinese_multiline_and_empty_selection_from_hidden_control() {
+        use windows::Win32::{
+            Foundation::{HWND, LPARAM, WPARAM},
+            System::LibraryLoader::LoadLibraryW,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE,
+                WS_POPUP,
+            },
+        };
+        use windows::core::w;
+
+        // 只建立隐藏的合成控件，不切换焦点、触发输入或访问剪贴板。
+        struct Window(HWND);
+        impl Drop for Window {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+        struct Com;
+        impl Drop for Com {
+            fn drop(&mut self) {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+        unsafe {
+            let _module = LoadLibraryW(w!("msftedit.dll")).unwrap();
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let _com = Com;
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            for (text, empty, expected) in [
+                (w!("Promptly 测试 ABC 123"), false, "Promptly 测试 ABC 123"),
+                (
+                    w!("Promptly 第一行\r\n第二行 ABC 123"),
+                    false,
+                    // RichEdit 将输入的 CRLF 转为自身的 CR；断言不再规范化 UIA 的输出。
+                    "Promptly 第一行\r第二行 ABC 123",
+                ),
+                (w!("Promptly 测试 ABC 123"), true, ""),
+            ] {
+                let window = Window(
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE::default(),
+                        w!("RICHEDIT50W"),
+                        text,
+                        WINDOW_STYLE(WS_POPUP.0 | 0x04),
+                        0,
+                        0,
+                        300,
+                        100,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .unwrap(),
+                );
+                SendMessageW(
+                    window.0,
+                    0x00B1,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(if empty { 0 } else { -1 })),
+                );
+                let element = automation.ElementFromHandle(window.0).unwrap();
+                let result = read_selection(&element, vec![7]).unwrap();
+                assert_eq!(result.identity, vec![7]);
+                if empty {
+                    assert_eq!(result.status, "empty");
+                    assert!(result.text.is_none());
+                } else {
+                    assert_eq!(result.status, "selected");
+                    assert_eq!(result.text.as_deref(), Some(expected));
+                }
+            }
+        }
+    }
 
     fn target(status: &str, identity: &[i32]) -> WorkerResult {
         WorkerResult {
