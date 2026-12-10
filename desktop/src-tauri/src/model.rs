@@ -168,6 +168,185 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_system_proxy_uses_isolated_registry_and_local_proxy() {
+        use std::io::{Read, Write};
+        use std::time::Instant;
+        use windows::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_CREATE_KEY_DISPOSITION,
+            REG_CREATED_NEW_KEY, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+            RegCreateKeyExW, RegDeleteTreeW, RegOverridePredefKey, RegSetValueExW,
+        };
+        use windows::core::{PCWSTR, w};
+
+        const FLAG: &str = "PROMPTLY_ISOLATED_PROXY_TEST";
+        if std::env::var_os(FLAG).is_none() {
+            // 重映射只影响子进程；清除代理环境变量，确保测试的是 Windows 配置。
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args([
+                "--exact",
+                "model::tests::windows_system_proxy_uses_isolated_registry_and_local_proxy",
+                "--nocapture",
+            ]);
+            child.env(FLAG, "1");
+            for name in [
+                "HTTP_PROXY",
+                "http_proxy",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "ALL_PROXY",
+                "all_proxy",
+                "NO_PROXY",
+                "no_proxy",
+                "REQUEST_METHOD",
+            ] {
+                child.env_remove(name);
+            }
+            assert!(child.status().unwrap().success(), "隔离代理测试失败");
+            return;
+        }
+
+        // 只建立唯一的测试键，清理时绝不删除已有键或修改真实 Internet Settings。
+        struct RegistryGuard {
+            root: HKEY,
+            name: Vec<u16>,
+            redirected: bool,
+        }
+        impl Drop for RegistryGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    if self.redirected {
+                        let _ = RegOverridePredefKey(HKEY_CURRENT_USER, None);
+                    }
+                    let _ = RegCloseKey(self.root);
+                    let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(self.name.as_ptr()));
+                }
+            }
+        }
+        let name: Vec<u16> = format!(
+            "Software\\PromptlyProxyTest-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+        let mut root = HKEY::default();
+        let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
+        unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(name.as_ptr()),
+                None,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_ALL_ACCESS,
+                None,
+                &mut root,
+                Some(&mut disposition),
+            )
+            .ok()
+            .unwrap();
+        }
+        if disposition != REG_CREATED_NEW_KEY {
+            unsafe {
+                let _ = RegCloseKey(root);
+            }
+            panic!("测试注册表键已存在，不执行覆盖或清理");
+        }
+        let mut guard = RegistryGuard {
+            root,
+            name,
+            redirected: false,
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut settings = HKEY::default();
+        unsafe {
+            RegCreateKeyExW(
+                root,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"),
+                None,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_ALL_ACCESS,
+                None,
+                &mut settings,
+                None,
+            )
+            .ok()
+            .unwrap();
+            RegSetValueExW(
+                settings,
+                w!("ProxyEnable"),
+                None,
+                REG_DWORD,
+                Some(&1u32.to_le_bytes()),
+            )
+            .ok()
+            .unwrap();
+            let value: Vec<u8> = address
+                .to_string()
+                .encode_utf16()
+                .chain(Some(0))
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            RegSetValueExW(settings, w!("ProxyServer"), None, REG_SZ, Some(&value))
+                .ok()
+                .unwrap();
+            RegCloseKey(settings).ok().unwrap();
+            RegOverridePredefKey(HKEY_CURRENT_USER, Some(root))
+                .ok()
+                .unwrap();
+        }
+        guard.redirected = true;
+        let proxy = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        let mut bytes = [0u8; 8192];
+                        let size = stream.read(&mut bytes).unwrap();
+                        stream.write_all(b"HTTP/1.1 502 Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                        return Some(String::from_utf8_lossy(&bytes[..size]).into_owned());
+                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(_) => return None,
+                }
+            }
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(async {
+            api_client_builder()
+                .build()
+                .unwrap()
+                .get("https://promptly-test.invalid/probe")
+                .bearer_auth("synthetic-test-key")
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+        });
+        assert!(result.is_err());
+        let request = proxy.join().unwrap().expect("请求没有经过隔离代理");
+        assert!(request.starts_with("CONNECT promptly-test.invalid:443 "));
+        assert!(!request.contains("synthetic-test-key"));
+    }
+
+    #[test]
     fn requests_are_stateless_and_do_not_grant_tools() {
         let body = request_body("model", "不要删除文件", "concise").unwrap();
         assert_eq!(body["store"], false);
