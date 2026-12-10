@@ -50,9 +50,15 @@ pub fn run() -> Result<(), String> {
         return Err("请通过测试脚本启动".into());
     }
     unsafe {
-        super::private_desktop_hotkey::with_private_desktop(|desktop, name| {
-            run_on_desktop(desktop, name)
-        })
+        (|| -> windows::core::Result<()> {
+            super::private_desktop_hotkey::with_private_desktop(|desktop, name| {
+                run_on_desktop(desktop, name, false)
+            })?;
+            // 重新启动应用时复用同一合成数据库，但始终创建新的非激活桌面。
+            super::private_desktop_hotkey::with_private_desktop(|desktop, name| {
+                run_on_desktop(desktop, name, true)
+            })
+        })()
     }
     .map_err(|error| error.to_string())
 }
@@ -255,7 +261,11 @@ unsafe fn check_workspace(
 }
 
 // 验证根目录和调试入口后才启动子进程；测试只操作该进程及其新建窗口。
-unsafe fn run_on_desktop(desktop: HDESK, desktop_name: &str) -> windows::core::Result<()> {
+unsafe fn run_on_desktop(
+    desktop: HDESK,
+    desktop_name: &str,
+    restart: bool,
+) -> windows::core::Result<()> {
     unsafe {
         let root = PathBuf::from(
             std::env::var_os("PROMPTLY_PRIVATE_APP_ROOT").ok_or_else(|| error("缺少测试目录"))?,
@@ -345,6 +355,9 @@ unsafe fn run_on_desktop(desktop: HDESK, desktop_name: &str) -> windows::core::R
             })
             .collect();
         env.push(("PROMPTLY_PRIVATE_APP_DESKTOP".into(), desktop_name.into()));
+        if restart {
+            env.push(("PROMPTLY_PRIVATE_APP_RESTART".into(), "1".into()));
+        }
         env.push(("PROMPTLY_PRIVATE_APP_ROOT".into(), root.as_os_str().into()));
         env.push((
             "PROMPTLY_TEST_EXPECTED_STATION".into(),
@@ -465,6 +478,22 @@ unsafe fn run_on_desktop(desktop: HDESK, desktop_name: &str) -> windows::core::R
             None,
         )?);
         let modifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
+        if restart {
+            // 应用重启后必须重新持有上次通过界面保存的 F23。
+            match RegisterHotKey(Some(probe.0), 0x5a10, modifiers, u32::from(VK_F23.0)) {
+                Err(error) if error.code().0 as u32 & 0xffff == 1409 => (),
+                Ok(()) => {
+                    let _registration = Registration(probe.0, 0x5a10);
+                    return Err(error("重启后未注册保存的快捷键"));
+                }
+                Err(error) => return Err(error),
+            }
+            drop(child);
+            RegisterHotKey(Some(probe.0), 0x5a11, modifiers, u32::from(VK_F23.0))?;
+            drop(Registration(probe.0, 0x5a11));
+            println!("重新启动后加载已保存的快捷键，测试进程退出后释放");
+            return Ok(());
+        }
         // 只在测试期间占用一组罕用快捷键，模拟其他程序造成的冲突。
         RegisterHotKey(Some(probe.0), 0x5a12, modifiers, u32::from(VK_F22.0))?;
         let occupied = Registration(probe.0, 0x5a12);

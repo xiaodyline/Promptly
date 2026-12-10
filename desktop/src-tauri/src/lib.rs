@@ -1030,7 +1030,8 @@ pub fn run() {
             std::fs::create_dir_all(&directory)?;
             let store =
                 Store::open(&directory.join("promptly.sqlite3")).map_err(std::io::Error::other)?;
-            if testing {
+            #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+            if testing && std::env::var_os("PROMPTLY_PRIVATE_APP_RESTART").is_none() {
                 store
                     .save_shortcut("Ctrl+Alt+Shift+F24")
                     .map_err(std::io::Error::other)?;
