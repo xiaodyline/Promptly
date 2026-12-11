@@ -9,7 +9,7 @@ use std::{
 };
 use windows::Win32::System::{
     Com::{
-        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
         CoUninitialize, SAFEARRAY,
     },
     Ole::{
@@ -322,7 +322,8 @@ unsafe fn runtime_id(element: &IUIAutomationElement) -> windows::core::Result<Ve
 // 子进程中运行 UIA；返回值仅经匿名管道传递，不写入日志或磁盘。
 fn inspect(hwnd: isize, selection: bool) -> windows::core::Result<WorkerResult> {
     unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        // 独立工作进程没有消息循环；UIA 客户端使用 MTA，避免 STA 消息调度导致卡住。
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let result = (|| {
             let empty = |status: &str| WorkerResult {
                 status: status.into(),
@@ -426,7 +427,7 @@ mod tests {
     fn reads_chinese_multiline_and_empty_selection_from_hidden_control() {
         use windows::Win32::{
             Foundation::{HWND, LPARAM, WPARAM},
-            System::LibraryLoader::LoadLibraryW,
+            System::{Com::COINIT_APARTMENTTHREADED, LibraryLoader::LoadLibraryW},
             UI::WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE,
                 WS_POPUP,
