@@ -375,5 +375,10 @@ mod tests {
         let history = reopened.list_history().unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].original, "已保存原文");
+        // 使用独立磁盘数据库验证删除持久化，不触碰真实用户历史。
+        reopened.delete_history(Some(history[0].id)).unwrap();
+        drop(reopened);
+        let reopened_after_delete = Store::open(&path).unwrap();
+        assert!(reopened_after_delete.list_history().unwrap().is_empty());
     }
 }
