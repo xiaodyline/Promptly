@@ -31,6 +31,8 @@ Codex 的中文、多行、空选区、焦点切换和受保护控件矩阵尚�
 
 2026-12-10 根据最终开发样例调整后的代码，使用隔离构建目录 `target/validation-20261210-2208`，离线执行 `npm run tauri build -- --no-bundle`，再执行 `npm run tauri -- bundle --bundles nsis --ci --no-sign --no-binary-patching`，两条命令均成功。新版程序 SHA-256 为 `06F0D105178C212828657BB97D41A58685139470347A5F11438A1E1C72478F7F`；通过 7-Zip 流式读取新版安装包内的 `promptly.exe`，退出码为 0，哈希与新版程序一致。新版安装包仍未运行安装，以上仅为构建与包内文件核对，不构成安装、升级或卸载验收。
 
+2026-12-11 在确认当前用户和机器级卸载列表没有 Promptly、默认安装目录不存在后，运行新版 NSIS 安装包并传入 `/S`，进程退出码为 0。安装程序写入当前用户默认安装目录，生成 `promptly.exe` 与 `uninstall.exe`，注册应用版本 `0.1.0`，并创建桌面和开始菜单快捷方式；安装后的程序 SHA-256 与上面的构建结果一致。安装未使用 `/DELETEAPPDATA`；没有运行卸载或验证升级。此前启动的构建目录程序仍在运行，尚未验证从安装路径启动后的完整生命周期。
+
 运行 `npm run tauri -- bundle --bundles nsis --ci --no-sign --no-binary-patching` 成功生成 x64 NSIS 安装包；该包未签名。发布版选区工作进程在无目标句柄时返回 `unavailable`，不返回文本。打包时下载并校验了 Tauri 所需的 NSIS 工具；没有执行安装程序。
 
 使用本机 7-Zip 对安装包执行 `t` 检查并以流方式读取包内 `promptly.exe`；包内程序的 SHA-256 与当前 `target/release/promptly.exe` 一致。7-Zip 报告 NSIS 格式含其不识别的命令（`BadCmd=13`），因此此检查仅证明可读取的内容和程序文件一致，不能代替运行安装程序。
