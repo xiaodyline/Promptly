@@ -7,7 +7,7 @@ Windows 本地提示词优化工作区，使用 React、TypeScript、Tauri 2 和
 - Windows x64，Microsoft Edge WebView2 Runtime。
 - Rust stable 的 MSVC 工具链、Visual Studio C++ 构建组件、Node.js 和 npm。
 - 首次在 `desktop` 目录运行 `npm install`；开发使用 `npm run tauri dev`。前端检查使用 `npm test` 和 `npm run build`，Rust 测试使用 `cargo test --manifest-path src-tauri/Cargo.toml`。
-- 本机构建可执行文件使用 `npm run tauri build -- --no-bundle`；完整安装、托盘和卸载流程尚未验收。
+- 本机构建可执行文件使用 `npm run tauri build -- --no-bundle`。NSIS 安装、同版本更新及默认保留数据的卸载已在本机验证；托盘完整流程尚未验收。
 - `package-lock.json` 与 `src-tauri/Cargo.lock` 固定依赖；运行前将 Rust 工具链目录加入当前进程 `PATH`。
 - 本机验证环境：Windows 11 专业版 `10.0.22000`、WebView2 Runtime `158.0.4370.61`、Rust/Cargo `1.100.1`、Node `24.14.1`、npm `11.11.0`；依赖锁定版本包括 Tauri `2.13.0`、React `19.3.1`、TypeScript `6.0.3`、Vite `8.4.2`。
 
@@ -23,20 +23,22 @@ Windows 本地提示词优化工作区，使用 React、TypeScript、Tauri 2 和
 | --- | --- |
 | `get_settings`、`save_settings`、`save_key`、`delete_key` | 模拟运行时 IPC 覆盖保存、读取状态和失败；隔离真实窗口验证设置和合成 Key 保存。 |
 | `register_editor`、`note_editor_edit`、`take_capture`、`begin_operation`、`cancel_operation` | 模拟运行时验证参数、票据与编辑版本；隔离真实窗口通过合成采集事件验证部分完整调用链。 |
-| `optimize` | 模拟运行时验证缺少配置和失效票据；隔离真实窗口使用固定结果验证成功路径，网络层另用本机模拟服务验证。 |
+| `optimize` | 模拟运行时验证缺少配置和失效票据；隔离真实窗口使用固定结果验证成功路径，另有本机模拟服务及真实 Responses API 验证。 |
 | `copy_result`、`auto_copy` | 隔离窗口站通过模拟运行时 IPC、实际 Windows 剪贴板和实际工作进程检查成功与拒绝；自动复制使用指定隔离桌面的测试启动器。 |
 | `list_history`、`delete_history` | 模拟运行时 IPC 验证查询、删除和清空；手动复制成功后的历史更新在隔离窗口站检查。 |
 | `save_shortcut` | 隔离真实窗口通过设置界面验证冲突、保存和重启注册。 |
 
 `cargo test --manifest-path src-tauri/Cargo.toml ipc_tests` 使用 Tauri 模拟运行时和项目配置，检查本地 IPC 参数、过期票据、远程来源和未注册命令；导航源判断有独立测试。模拟运行时与应用共用通用命令注册清单；依赖真实窗口运行时的快捷键设置命令由真实窗口测试覆盖。模拟运行时不会启动真实 WebView，真实窗口的导航及生命周期仍需桌面验收。
 
-凭据测试使用临时 Windows 凭据项和合成值，检查跨进程读取、更新和删除；IPC 测试注入存储拒绝、读取及删除失败，并检查公开设置与数据库不包含测试密钥。缺少 Key 或模型时测试确认不会进入网络发送。实际应用重启及真实 API 调用仍需单独验收。
+凭据测试使用临时 Windows 凭据项和合成值，检查跨进程读取、更新和删除；IPC 测试注入存储拒绝、读取及删除失败，并检查公开设置与数据库不包含测试密钥。缺少 Key 或模型时测试确认不会进入网络发送。真实应用重启后已使用用户配置的 Key 完成 Responses API 请求，没有读取或删除该 Key。
 
-快捷键逻辑测试模拟注册冲突、注销和数据库保存失败；若回滚时系统仍无法释放新键，应用提示重启，事件处理只接受当前已保存的快捷键。测试不向交互桌面注册快捷键；真实系统快捷键冲突、重启和托盘行为仍需桌面验收。
+快捷键逻辑测试模拟注册冲突、注销和数据库保存失败；若回滚时系统仍无法释放新键，应用提示重启，事件处理只接受当前已保存的快捷键。交互桌面已实测快捷键触发、更换和旧键不再唤起；冲突与重启注册使用非激活测试桌面验证，托盘完整行为仍需验收。
 
 ## 使用与数据
 
 在设置中保存自己的 OpenAI API Key 和模型名称。Key 交给 Windows 凭据管理器，普通数据库和日志不保存明文；所用库采用 `CRED_PERSIST_ENTERPRISE`，若 Windows 账户启用凭据漫游，Key 可能随同一账户出现在其他设备（[Windows 凭据持久化说明](https://learn.microsoft.com/windows/win32/api/wincred/ns-wincred-credentialw)）。优化请求发送到 OpenAI，取消不能撤回已发送内容。本地历史默认关闭，可手动开启、删除和清空；未启用数据库加密，删除不承诺安全擦除。
+
+使用时先在目标输入框选中文字并复制，再按 `Ctrl+Alt+Shift+P`。应用显示原文、来源和优化结果；自动复制成功时可返回目标输入框手动粘贴，否则点击“复制”。直接选区读取在系统原生 `RICHEDIT50W` 的合成测试中可用；WinForms 富文本样例未取得 `TextPattern`，会使用剪贴板兜底。Codex App 的直接读取及端到端流程尚未验收。
 
 首次打开的工作台底部说明快捷键可能立即发送旧剪贴板内容、取消与自动复制的限制，历史页说明删除不等于安全擦除。快捷键取得文本后会展示来源、原文和取消按钮；发送可能已经开始，取消不能撤回。
 
@@ -60,4 +62,4 @@ Codex 探针、快捷键、浮窗、托盘和凭据的当前观察与未验证�
 
 可运行 `./scripts/test-private-app-window.ps1`，在非激活测试桌面验证真实窗口、部分 WebView 与 IPC 流程；脚本使用空凭据与仅在内存中的固定假凭据，并以固定结果模拟生成，禁用测试时的托盘和真实文本采集。测试按钮使用固定原文检查采集事件到结果界面的路径；它不等同于实际快捷键、剪贴板或模型调用。测试数据保留在系统临时目录，测试范围及复用目录的方法见桌面能力验证记录。
 
-设置和历史由系统应用数据目录下的 SQLite 数据库存放；API Key 由 Windows 凭据管理器单独存放。当前生成的 NSIS 卸载脚本提供删除应用数据的选项，默认不勾选；脚本本身没有删除 Windows 凭据的步骤。若要移除 Key，请先在应用设置中删除，或卸载后在 Windows 凭据管理器中删除 Promptly 的凭据。此结论来自打包脚本检查，尚未通过实际安装、升级和卸载验证；数据库删除也不等于安全擦除。
+设置和历史由系统应用数据目录下的 SQLite 数据库存放；API Key 由 Windows 凭据管理器单独存放。NSIS 卸载脚本提供删除应用数据的选项，默认不勾选；脚本本身没有删除 Windows 凭据的步骤。实际安装、同版本更新和不删除应用数据的卸载已验证保留设置与历史；勾选删除应用数据的卸载未实测。若要移除 Key，请先在应用设置中删除，或卸载后在 Windows 凭据管理器中删除 Promptly 的凭据。数据库删除不等于安全擦除。
