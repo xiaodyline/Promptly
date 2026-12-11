@@ -25,6 +25,18 @@
 
 Codex 的中文、多行、空选区、焦点切换和受保护控件矩阵尚无完整实测。首次真实模型请求尝试未能建立网络连接；后续系统代理启用后，后台使用应用实际模型模块及已配置凭据请求 `gpt-6-luna` 成功。该单次测试保留了“不修改数据库结构”和“保留现有用户数据”，但未经过桌面界面，也不能代替样例集的语义评估。
 
+## 前台富文本与受保护控件
+
+2026-12-11 使用当前交互桌面、Promptly `0.1.0` 发布程序和独立的 .NET Framework WinForms 合成窗口。窗口源码为 [`PromptlyRichTextAcceptance.cs`](../scripts/PromptlyRichTextAcceptance.cs)，只创建固定的中文富文本和合成密码字段，不读取用户文档或剪贴板。可用系统 .NET Framework 编译器以 UTF-8 编译：
+
+```powershell
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:"$env:TEMP\PromptlyRichTextAcceptance.exe" desktop\scripts\PromptlyRichTextAcceptance.cs
+```
+
+先将与选区不同的固定合成标记放入剪贴板，再分别选择富文本首行及全文两行，通过 `Ctrl+Alt+Shift+P` 触发；屏幕显示两次选区已选中，但两次 Promptly 均显示来源“剪贴板”、原文为对应合成标记，未直接读取到选区。两次均产生真实模型请求；界面提示剪贴板已变化或无法确认，要求手动复制。这个结果不区分 UIA 不支持、超时或其他失败原因，也不能推广到所有富文本控件。
+
+随后将另一固定合成标记放入剪贴板，聚焦合成密码框并触发快捷键，界面显示“受保护的输入框不支持读取”，原文仍为上次测试内容，没有载入本次标记。该可见结果与受保护字段的拦截一致；界面观察本身不证明进程内部没有读取剪贴板或发送请求，相关逻辑另有模拟测试。真实密码控件和 Codex App 的兼容性未由此验证。
+
 模型客户端已启用 `reqwest` 的 Windows 系统代理支持。测试进程将注册表读取重定向到临时测试键，用本机模拟代理确认 HTTPS 连接经过已启用的手动代理，且 CONNECT 请求不含测试 Key；测试没有修改真实的 Windows 代理配置。PAC 和实际用户代理线路未在该测试中验证，此结果不等于之前的 TLS 失败已经解决。
 
 ## 安装包检查
