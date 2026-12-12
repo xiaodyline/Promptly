@@ -152,6 +152,107 @@ describe('设置和凭据状态', () => {
   });
 });
 
+describe('本地历史查询', () => {
+  const item = (id: number) => ({
+    id, original: `原文${id}`, result: `结果${id}`, model: 'test-model',
+    mode: 'polish', created_at: '2026-01-01 23:30:00', questions: [`问题${id}`],
+  });
+  const page = (id: number, next: number | null = null) => ({ items: [item(id)], next_before: next });
+
+  it('分页追加、查询后查看并按本地时间恢复待确认项', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string, args: { beforeId: number | null }) => {
+      if (command === 'list_history') return Promise.resolve(args.beforeId === null ? page(31, 31) : page(1));
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '历史记录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '加载更多' }));
+    await screen.findByText('原文1');
+    expect(screen.getByText('原文31')).toBeTruthy();
+    expect(calls.invoke).toHaveBeenCalledWith('list_history', { query: '', beforeId: 31 });
+    const time = new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).format(new Date(Date.UTC(2026, 0, 1, 23, 30)));
+    expect(screen.getAllByText(time)).toHaveLength(2);
+    expect(screen.queryByText('加载更多')).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: '查看' })[1]);
+    expect(screen.getByDisplayValue('结果1')).toBeTruthy();
+    expect(screen.getByText('问题1')).toBeTruthy();
+    expect(calls.invoke.mock.calls.some(([name]) => ['auto_copy', 'optimize'].includes(name))).toBe(false);
+  });
+
+  it('旧搜索结果迟到不覆盖最新查询，过滤时清空明确包含隐藏记录', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    const old = deferred<ReturnType<typeof page>>();
+    let cleared = false;
+    calls.invoke.mockImplementation((command: string, args: { query?: string }) => {
+      if (command === 'list_history') {
+        if (cleared) return Promise.resolve({ items: [], next_before: null });
+        return args.query === '' ? old.promise : Promise.resolve(page(8));
+      }
+      if (command === 'delete_history') { cleared = true; return Promise.resolve(); }
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '历史记录' }));
+    await waitFor(() => expect(calls.invoke).toHaveBeenCalledWith('list_history', { query: '', beforeId: null }));
+    expect(screen.getByText('正在读取历史…')).toBeTruthy();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '中文%_' } });
+    await screen.findByText('原文8');
+    expect(calls.invoke).toHaveBeenCalledWith('list_history', { query: '中文%_', beforeId: null });
+    await act(async () => old.resolve(page(5)));
+    expect(screen.queryByText('原文5')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '清空历史' }));
+    expect(screen.getByRole('dialog').textContent).toContain('当前搜索未显示');
+    fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
+    expect(calls.invoke).toHaveBeenCalledWith('delete_history', { id: null });
+    await screen.findByText('暂无历史记录');
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
+  });
+
+  it('失败可重试，删除后的迟到分页不得恢复已删除记录', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    const late = deferred<ReturnType<typeof page>>();
+    let count = 0;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'list_history') {
+        count++;
+        if (count === 1) return Promise.reject('数据库暂不可用');
+        if (count === 2) return Promise.resolve({ items: [item(3), item(2)], next_before: 2 });
+        return late.promise;
+      }
+      if (command === 'delete_history') return Promise.resolve();
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '历史记录' }));
+    await screen.findByText('数据库暂不可用');
+    expect(screen.queryByText('暂无历史记录')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    fireEvent.click(await screen.findByRole('button', { name: '加载更多' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(screen.queryByText('原文3')).toBeNull());
+    await act(async () => late.resolve(page(3)));
+    expect(screen.queryByText('原文3')).toBeNull();
+    expect(screen.getByText('原文2')).toBeTruthy();
+  });
+
+  it('无搜索匹配与空历史分别展示', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => command === 'list_history'
+      ? Promise.resolve({ items: [], next_before: null }) : fallback(command));
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '历史记录' }));
+    await screen.findByText('暂无历史记录');
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '不匹配' } });
+    await screen.findByText('没有匹配的记录');
+    fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
+    await screen.findByText('暂无历史记录');
+  });
+});
+
 describe('优化工作区', () => {
   it('仅空闲时的原文区 Ctrl+Enter 可提交，换行、中文输入法和重复按键不提交', async () => {
     const pending = deferred<ReturnType<typeof result>>();
@@ -518,9 +619,15 @@ describe('优化工作区', () => {
     fireEvent.click(screen.getByRole('button', { name: /历史记录/ }));
     await waitFor(() => expect(screen.getByText('第一条原文')).toBeTruthy());
     fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    expect(calls.invoke.mock.calls.some(([name]) => name === 'delete_history')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.getByText('第一条原文')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await waitFor(() => expect(screen.queryByText('第一条原文')).toBeNull());
     expect(screen.getByText('第二条原文')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '清空历史' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
     await waitFor(() => expect(screen.getByText('暂无历史记录')).toBeTruthy());
     expect(screen.getByRole('button', { name: '清空历史' }).hasAttribute('disabled')).toBe(true);
   });

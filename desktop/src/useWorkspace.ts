@@ -4,7 +4,7 @@ import { message, type Candidate, type Captured, type Feedback, type HistoryItem
 import { useEditorBridge } from './useEditorBridge';
 
 /** 在页面间保留本次编辑，分别跟踪已显示的结果和下一次请求使用的原文、模式。 */
-export function useWorkspace(onReveal: () => void, onHide: () => void) {
+export function useWorkspace(onReveal: () => void, onHide: () => void, onHistoryChange: () => void) {
   const [original, setOriginal] = useState('');
   const [source, setSource] = useState('手动输入');
   const [result, setResult] = useState('');
@@ -95,6 +95,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void) {
         setSource(capture.source); onReveal();
       }
       const value = await invoke<Result>('optimize', { ticket: start.ticket, original: snapshot, mode: chosen });
+      if (value.history_id != null) onHistoryChange();
       if (request !== requestVersion.current) return;
       if (edit !== editVersion.current) {
         setCandidate({ result: value, mode: chosen, original: snapshot });
@@ -194,6 +195,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void) {
     setCopying(true);
     try {
       const feedback = await invoke<{ history_warning: string | null }>('copy_result', { text: result, historyId });
+      if (historyId !== null && !feedback.history_warning) onHistoryChange();
       if (operation !== copyVersion.current) return;
       if (version !== editVersion.current) {
         setCopied(false);
@@ -238,6 +240,15 @@ export function useWorkspace(onReveal: () => void, onHide: () => void) {
     setNotice(candidate.result.history_warning ?? '');
   }
 
+  /** 删除历史不清空当前编辑，但不再让后续复制尝试写回已删除的记录。 */
+  function detachHistory(id: number | null) {
+    setHistoryId((current) => id === null || current === id ? null : current);
+    setCandidate((current) => {
+      if (!current || (id !== null && current.result.history_id !== id)) return current;
+      return { ...current, result: { ...current.result, history_id: null } };
+    });
+  }
+
   /** 用户确认后只重置当前工作台。两个编辑版本同时前进，旧采集和撤销不能带回正文。 */
   function reset() {
     if (busy || copying) return;
@@ -270,7 +281,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void) {
     original, source, result, stale, questions, mode, resultMode, candidate,
     undoAvailable, redoAvailable, busy, copying, autoCopying, copied, feedback, setNotice,
     editOriginal, editResult, moveResultHistory, chooseCandidate, openHistory,
-    setMode, cancel, copy, submit, canReset, reset,
+    setMode, cancel, copy, submit, canReset, reset, detachHistory,
   };
 }
 
