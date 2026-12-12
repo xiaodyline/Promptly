@@ -41,7 +41,11 @@ pub fn root() -> Result<Option<PathBuf>, String> {
         return Ok(None);
     };
     let expected = expected.to_string_lossy();
-    if !expected.starts_with("PromptlyPrivateAppTest-") {
+    if !expected.starts_with("PromptlyPrivateAppTest-")
+        || !expected
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    {
         return Err("测试桌面名称无效".into());
     }
     // 工作进程只能在独立窗口站使用；本测试使用 WinSta0，必须显式强制拒绝访问剪贴板。
@@ -118,8 +122,16 @@ pub fn root() -> Result<Option<PathBuf>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("测试数据库不可用".into()),
     }
-    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").map(PathBuf::from)
-        != Some(root.join("webview"))
+    // 测试探针为每个非激活桌面新建独立配置。只接受本轮目录，禁止重用或跳转到用户配置。
+    let base = root.join("webview");
+    let profile = base.join(expected.as_ref());
+    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").map(PathBuf::from) != Some(profile.clone())
+        || !std::fs::symlink_metadata(&profile)
+            .is_ok_and(|meta| meta.is_dir() && !meta.is_symlink())
+        || profile
+            .canonicalize()
+            .map_err(|_| "WebView 测试目录不可用")?
+            != profile
     {
         return Err("WebView 测试目录不匹配".into());
     }

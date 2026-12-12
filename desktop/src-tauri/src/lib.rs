@@ -1280,6 +1280,8 @@ pub fn run() {
                         clipboard_marker: None,
                     };
                     if state.requests.publish(revision, ticket, Ok(captured)) {
+                        // 使用生产唤起逻辑，让隔离窗口覆盖最小化后的恢复流程。
+                        show_main_window(&handle);
                         let _ = handle.emit("promptly-capture", ticket);
                     }
                 });

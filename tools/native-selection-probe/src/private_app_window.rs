@@ -394,10 +394,10 @@ unsafe fn run_on_desktop(
             "PROMPTLY_TEST_EXPECTED_STATION".into(),
             "deny-interactive-station".into(),
         ));
-        env.push((
-            "WEBVIEW2_USER_DATA_FOLDER".into(),
-            root.join("webview").into_os_string(),
-        ));
+        // 重启只复用 SQLite。上一次桌面的 WebView2 进程可能仍在释放配置目录。
+        let profile = root.join("webview").join(desktop_name);
+        std::fs::create_dir(&profile).map_err(|_| error("无法新建隔离 WebView 目录"))?;
+        env.push(("WEBVIEW2_USER_DATA_FOLDER".into(), profile.into_os_string()));
         env.sort_by_key(|(key, _)| key.to_string_lossy().to_ascii_lowercase());
         let mut environment = Vec::<u16>::new();
         for (key, value) in env {

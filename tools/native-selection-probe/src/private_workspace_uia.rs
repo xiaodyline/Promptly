@@ -26,7 +26,10 @@ use windows::{
             Input::KeyboardAndMouse::{
                 MOD_ALT, MOD_CONTROL, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_F24,
             },
-            WindowsAndMessaging::{GetWindowTextW, GetWindowThreadProcessId},
+            WindowsAndMessaging::{
+                GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_MINIMIZE,
+                ShowWindowAsync,
+            },
         },
     },
     core::BSTR,
@@ -381,7 +384,26 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
                 }
                 std::thread::sleep(Duration::from_millis(100));
             };
+            // 仅操作已核对进程和桌面的测试窗口。先确认确实最小化，避免恢复测试空跑。
+            if !ShowWindowAsync(hwnd, SW_MINIMIZE).as_bool() {
+                return Err(error("无法最小化隔离窗口"));
+            }
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !IsIconic(hwnd).as_bool() {
+                if Instant::now() >= deadline {
+                    return Err(error("隔离窗口没有进入最小化状态"));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
             capture.Invoke()?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+                if Instant::now() >= deadline {
+                    return Err(error("合成采集未恢复最小化的窗口"));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            println!("合成采集已恢复最小化的真实窗口");
             let deadline = Instant::now() + Duration::from_secs(5);
             let result = loop {
                 if let Some(pattern) = find_editor(&automation, &root, "优化结果")?
