@@ -1190,17 +1190,18 @@ async fn optimize(
     }
     let settings = state.store.settings()?;
     let key = state.credentials.read()?.ok_or("请先配置 OpenAI API Key")?;
-    if !state.requests.revision.is_current(ticket)? {
-        return Err("请求已取消或被新请求取代".into());
-    }
-    #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
-    let result = if std::env::var_os("PROMPTLY_PRIVATE_APP_DESKTOP").is_some() {
-        private_app_test::synthetic_result(&settings.model, &original, &mode)?
-    } else {
-        model::optimize(&key, &settings.model, &original, &mode).await?
-    };
-    #[cfg(not(all(debug_assertions, feature = "private-desktop-test")))]
-    let result = model::optimize(&key, &settings.model, &original, &mode).await?;
+    let result = state
+        .requests
+        .revision
+        .run(ticket, async {
+            #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+            if std::env::var_os("PROMPTLY_PRIVATE_APP_DESKTOP").is_some() {
+                return private_app_test::synthetic_result(&settings.model, &original, &mode);
+            }
+            model::optimize(&key, &settings.model, &original, &mode).await
+        })
+        .await?;
+    // 请求返回和最终提交之间也可能发生取消，必须继续在版本锁内核对。
     let (history_id, history_warning) = state
         .requests
         .revision
