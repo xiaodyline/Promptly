@@ -48,8 +48,10 @@ function mockDesktop() {
         case 'begin_operation': return { ticket: ++ticket, clipboard_marker: null };
         case 'optimize': {
           // 由测试明确放行，复现生成过程中编辑旧结果的分支。
-          if (args.original === '等待期间保留编辑') {
+          if (args.original.startsWith('把本周项目进展')) {
             await new Promise((done) => { window.releaseResult = done; });
+            return { optimized_text: '请将本周的项目进展、未解决的问题和下周计划整理为一份不超过 300 字的周报。',
+              questions: ['哪些问题需要其他团队协助解决？'], history_id: null, history_warning: null };
           }
           const long = args.original.length > 500;
           return { optimized_text: long ? '长结果'.repeat(400) : sample.result,
@@ -86,8 +88,13 @@ async function verifyLayout(page, width, stage, controls = []) {
   for (const name of controls) {
     const button = page.getByRole('button', { name, exact: true });
     const box = await button.boundingBox();
-    assert.ok(box && box.y >= 0 && box.y + box.height <= page.viewportSize().height,
+    assert.ok(box && box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= page.viewportSize().height,
       width + ' ' + stage + ' 主操作不可见 ' + name + ' ' + JSON.stringify(box));
+    // 仅检查坐标会漏掉被布局层遮住的按钮。中心点应当能命中按钮或它的子元素。
+    assert.ok(await button.evaluate((node) => {
+      const { left, top, width, height } = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+    }), width + ' ' + stage + ' 主操作被遮挡 ' + name);
   }
 }
 
@@ -120,16 +127,18 @@ try {
     await verifyLayout(page, width, 'result', ['重新生成', '复制']);
     await button('复制').click();
     await button('已复制').waitFor();
-    await original.fill('等待期间保留编辑');
+    await verifyLayout(page, width, 'copied', ['重新生成', '已复制']);
+    await original.fill('把本周项目进展、遗留问题和下周计划整理成周报，这次控制在 300 字以内。');
     await button('开始优化').click();
     await page.waitForFunction(() => !!window.releaseResult);
     await verifyLayout(page, width, 'pending', ['取消']);
-    await page.getByLabel('优化结果', { exact: true }).fill('保留我的编辑内容');
+    const edited = '请按进度、风险、下周计划三个小节整理本周项目周报，保留各项工作的负责人。';
+    await page.getByLabel('优化结果', { exact: true }).fill(edited);
     await page.evaluate(() => window.releaseResult());
     await button('使用新结果').waitFor();
     await verifyLayout(page, width, 'candidate', ['保留现有编辑', '使用新结果']);
     await button('保留现有编辑').click();
-    assert.equal(await page.getByLabel('优化结果', { exact: true }).inputValue(), '保留我的编辑内容');
+    assert.equal(await page.getByLabel('优化结果', { exact: true }).inputValue(), edited);
     await button('清空工作台').focus();
     await page.keyboard.press('Enter');
     await page.getByRole('dialog').waitFor();

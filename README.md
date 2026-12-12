@@ -2,7 +2,7 @@
 
 Promptly 是 Windows 桌面提示词编辑器。它调用 OpenAI 将原文精简或润色，保留原文和可编辑结果供你比对，最后由你粘贴到目标窗口。
 
-![Promptly 0.2.0 工作台，左栏为原始需求，右栏为可编辑结果和待确认项](desktop/evaluation/ui-0.2.0/1060-result.png)
+![Promptly 0.2.0 工作台，左栏为原始需求，右栏为可编辑结果和待确认项](desktop/evaluation/ui-0.2.0/1060-copied.png)
 
 ## 第一次使用
 

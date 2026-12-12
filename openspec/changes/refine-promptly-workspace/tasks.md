@@ -22,7 +22,7 @@
 
 ## 4. 集成验收
 
-- [ ] 4.1 运行 Rust 格式、Clippy、测试、隔离桌面及剪贴板检查，核对现有 Windows 路径并记录结果与未覆盖范围。
+- [x] 4.1 运行 Rust 格式、Clippy、测试、隔离桌面及剪贴板检查，核对现有 Windows 路径并记录结果与未覆盖范围。
 - [ ] 4.2 构建 Windows 可执行文件和 NSIS 包，核对内容与版本，执行 OpenSpec 严格校验和 Git 差异检查。
 
 ## Workflow follow-up

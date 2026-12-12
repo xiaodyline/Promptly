@@ -458,6 +458,29 @@ mod ipc_tests {
             .build()
             .unwrap();
         let url = "http://tauri.localhost/";
+        // 模拟 IPC 使用阻塞接收。让调用线程等待响应，所有者线程持续处理跨进程剪贴板消息。
+        // 仅用于已通过窗口站校验的测试，避免工作进程清空剪贴板时双方互相等待。
+        let invoke_with_messages = |command: &str, body: Value| {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW,
+                QS_ALLINPUT, TranslateMessage,
+            };
+            std::thread::scope(|threads| {
+                let work = threads.spawn(|| invoke(&window, command, body, url));
+                while !work.is_finished() {
+                    // 只分派当前隔离桌面、本线程创建的测试窗口消息。
+                    unsafe {
+                        let _ = MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT);
+                        let mut message = MSG::default();
+                        while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                            let _ = TranslateMessage(&message);
+                            let _ = DispatchMessageW(&message);
+                        }
+                    }
+                }
+                work.join().unwrap()
+            })
+        };
         // 真实工作进程只允许在已确认的独立窗口站运行，模拟运行时使用生产命令注册表。
         clipboard::set_isolated_worker(station);
         let (ticket, _) = app.state::<AppState>().requests.advance().unwrap();
@@ -470,11 +493,9 @@ mod ipc_tests {
             raw::set_string_with("用户后复制的合成文本", clipboard_win::options::NoClear).unwrap();
         }
         assert_eq!(
-            invoke(
-                &window,
+            invoke_with_messages(
                 "auto_copy",
-                json!({"ticket":ticket, "marker":initial, "text":"不应覆盖"}),
-                url
+                json!({"ticket":ticket, "marker":initial, "text":"不应覆盖"})
             )
             .unwrap(),
             "skipped"
@@ -489,11 +510,9 @@ mod ipc_tests {
             .expect("隔离工作进程快照调用失败")
             .expect("变更后的隔离文本应提供有效基准");
         assert_eq!(
-            invoke(
-                &window,
+            invoke_with_messages(
                 "auto_copy",
-                json!({"ticket":ticket, "marker":current, "text":"自动复制的合成结果"}),
-                url
+                json!({"ticket":ticket, "marker":current, "text":"自动复制的合成结果"})
             )
             .unwrap(),
             "copied"
@@ -508,17 +527,9 @@ mod ipc_tests {
             raw::set_string_with("原始测试文本", clipboard_win::options::NoClear).unwrap();
         }
         println!("隔离窗口站中，IPC 自动复制及变化后跳过通过");
-        assert!(
-            invoke(
-                &window,
-                "copy_result",
-                json!({"text":"", "historyId":id}),
-                url
-            )
-            .is_err()
-        );
+        assert!(invoke_with_messages("copy_result", json!({"text":"", "historyId":id})).is_err());
         assert_eq!(
-            invoke(&window, "list_history", json!({}), url).unwrap()["items"][0]["result"],
+            invoke_with_messages("list_history", json!({})).unwrap()["items"][0]["result"],
             "原始结果"
         );
         {
@@ -528,11 +539,9 @@ mod ipc_tests {
             formats::Unicode.read_clipboard(&mut actual).unwrap();
             assert_eq!(actual, "原始测试文本");
         }
-        let result = invoke(
-            &window,
+        let result = invoke_with_messages(
             "copy_result",
             json!({"text":"编辑后的合成结果", "historyId":id}),
-            url,
         )
         .unwrap();
         assert_eq!(result["history_warning"], Value::Null);
@@ -543,7 +552,7 @@ mod ipc_tests {
             assert_eq!(actual, "编辑后的合成结果");
         }
         assert_eq!(
-            invoke(&window, "list_history", json!({}), url).unwrap()["items"][0]["result"],
+            invoke_with_messages("list_history", json!({})).unwrap()["items"][0]["result"],
             "编辑后的合成结果"
         );
         println!("隔离窗口站中，真实 IPC 手动复制和历史更新通过");

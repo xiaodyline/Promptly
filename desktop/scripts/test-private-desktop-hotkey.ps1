@@ -18,6 +18,12 @@ try {
     if ($FocusProbe) {
         $worker = Join-Path $desktopRoot 'src-tauri/target/release/promptly.exe'
         if (-not (Test-Path -LiteralPath $worker -PathType Leaf)) { throw '缺少发布版选区工作进程，请先构建' }
+        # 固定位置可能仍有上一版产物，不能把旧程序的检查结果计入当前版本。
+        $targetVersion = (Get-Content -LiteralPath (Join-Path $desktopRoot 'package.json') -Raw -Encoding utf8 | ConvertFrom-Json).version
+        $actualVersion = (Get-Item -LiteralPath $worker).VersionInfo.ProductVersion
+        if ($actualVersion -ne $targetVersion) {
+            throw "选区工作进程版本为 $actualVersion，请先构建 $targetVersion 再运行焦点检查"
+        }
         $info.Environment['PROMPTLY_PRIVATE_FOCUS_TEST'] = '1'
         $info.Environment['PROMPTLY_PRIVATE_FOCUS_WORKER'] = $worker
     }
