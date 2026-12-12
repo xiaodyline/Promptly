@@ -15,7 +15,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
-use store::{HistoryPage, HistoryPermit, Settings, Store};
+use store::{HistoryEdit, HistoryPage, HistoryPermit, Settings, Store};
 #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
 use tauri::Listener;
 use tauri::{Emitter, Manager, State};
@@ -582,6 +582,34 @@ mod ipc_tests {
     }
 
     #[test]
+    fn manual_copy_cannot_write_back_after_history_permission_changes() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        store.save_user_settings("test", true).unwrap();
+        let id = store
+            .save_history("原文", "正文", "polish", "test")
+            .unwrap()
+            .unwrap();
+        for starts_enabled in [false, true] {
+            store.save_user_settings("test", starts_enabled).unwrap();
+            // 用固定的复制结果模拟剪贴板被占用期间用户切换历史开关。
+            let edit = store.begin_edit(Some(id));
+            if starts_enabled {
+                store.save_user_settings("test", false).unwrap();
+            }
+            store.save_user_settings("test", true).unwrap();
+            let copied = finish_manual_copy(&store, edit, "未授权的修改", Ok(())).unwrap();
+            assert!(copied.history_warning.is_none());
+            assert_eq!(store.list_history().unwrap()[0].result, "正文");
+        }
+        // 数据库不可用时仍按剪贴板的实际结果反馈，不能诱导用户重复复制。
+        let warning = finish_manual_copy(&store, Err("无法读取历史设置".into()), "正文", Ok(()))
+            .unwrap()
+            .history_warning;
+        assert_eq!(warning.as_deref(), Some("无法读取历史设置"));
+        assert!(store.begin_edit(None).unwrap().is_none());
+    }
+
+    #[test]
     fn tauri_ipc_accepts_local_arguments_and_rejects_stale_or_remote_commands() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -661,7 +689,7 @@ mod ipc_tests {
         assert!(
             finish_manual_copy(
                 &app.state::<AppState>().store,
-                Some(history_id),
+                app.state::<AppState>().store.begin_edit(Some(history_id)),
                 "编辑后",
                 Err("复制失败")
             )
@@ -674,7 +702,7 @@ mod ipc_tests {
         assert!(
             finish_manual_copy(
                 &app.state::<AppState>().store,
-                Some(history_id),
+                app.state::<AppState>().store.begin_edit(Some(history_id)),
                 "编辑后",
                 Ok(())
             )
@@ -706,7 +734,30 @@ mod ipc_tests {
             .unwrap()["items"],
             json!([])
         );
-        invoke(&window, "delete_history", json!({"id":history_id}), local).unwrap();
+        // 缺失参数、空编号或相互矛盾的操作范围均不得影响已有记录。
+        for invalid in [
+            json!({}),
+            json!({"id":null}),
+            json!({"clearAll":false}),
+            json!({"id":history_id,"clearAll":true}),
+            json!({"id":0,"clearAll":false}),
+        ] {
+            assert!(
+                invoke(&window, "delete_history", invalid.clone(), local).is_err(),
+                "{invalid}"
+            );
+            assert_eq!(
+                app.state::<AppState>().store.list_history().unwrap().len(),
+                1
+            );
+        }
+        invoke(
+            &window,
+            "delete_history",
+            json!({"id":history_id, "clearAll":false}),
+            local,
+        )
+        .unwrap();
         assert_eq!(
             invoke(&window, "list_history", json!({}), local).unwrap()["items"],
             json!([])
@@ -715,7 +766,13 @@ mod ipc_tests {
             .store
             .save_history("另一条原文", "另一条结果", "concise", "test-model")
             .unwrap();
-        invoke(&window, "delete_history", json!({"id":null}), local).unwrap();
+        invoke(
+            &window,
+            "delete_history",
+            json!({"id":null,"clearAll":true}),
+            local,
+        )
+        .unwrap();
         assert_eq!(
             invoke(&window, "list_history", json!({}), local).unwrap()["items"],
             json!([])
@@ -1074,24 +1131,26 @@ async fn copy_result(
         return Err("测试环境禁止复制".into());
     }
     clipboard::validate_output(&text)?;
+    // 先快照保存许可。读取许可失败只影响历史记录，仍要完成用户明确要求的复制。
+    let edit = state.store.begin_edit(history_id);
     let copied_text = text.clone();
     // 系统剪贴板可能被其他进程占用，放到后台执行，避免阻塞桌面事件循环。
     let copy_outcome =
         tauri::async_runtime::spawn_blocking(move || clipboard::copy_explicitly(&copied_text))
             .await
             .map_err(|_| "复制失败，请重试")?;
-    finish_manual_copy(&state.store, history_id, &text, copy_outcome)
+    finish_manual_copy(&state.store, edit, &text, copy_outcome)
 }
 
-// 复制和历史更新必须保持先后顺序；复制失败时不得把未交付的编辑写入历史。
+// 先确认复制成功再回写，复制失败时不得把未交付的编辑写入历史。
 fn finish_manual_copy(
     store: &Store,
-    history_id: Option<i64>,
+    edit: Result<Option<HistoryEdit>, String>,
     text: &str,
     copy_outcome: Result<(), &str>,
 ) -> Result<CopyFeedback, String> {
     copy_outcome.map_err(String::from)?;
-    let history_warning = history_id.and_then(|id| store.update_history(id, text).err());
+    let history_warning = edit.and_then(|edit| store.update_history(edit, text)).err();
     Ok(CopyFeedback { history_warning })
 }
 
@@ -1133,8 +1192,17 @@ async fn list_history<R: tauri::Runtime>(
 
 /// 删除指定记录或清空本地历史。
 #[tauri::command]
-fn delete_history(state: State<'_, AppState>, id: Option<i64>) -> Result<(), String> {
-    state.store.delete_history(id)
+fn delete_history(
+    state: State<'_, AppState>,
+    id: Option<i64>,
+    clear_all: bool,
+) -> Result<(), String> {
+    // IPC 省略可选编号时也会得到 None。只有明确选择全部且未给编号才允许清空。
+    match (id, clear_all) {
+        (Some(id), false) if id > 0 => state.store.delete_history(Some(id)),
+        (None, true) => state.store.delete_history(None),
+        _ => Err("请明确选择要删除的历史记录或确认清空全部".into()),
+    }
 }
 
 /// 显示隐藏窗口并恢复最小化的窗口，托盘和快捷键共用相同的唤起行为。

@@ -206,7 +206,7 @@ describe('本地历史查询', () => {
     fireEvent.click(screen.getByRole('button', { name: '清空历史' }));
     expect(screen.getByRole('dialog').textContent).toContain('当前搜索未显示');
     fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
-    expect(calls.invoke).toHaveBeenCalledWith('delete_history', { id: null });
+    expect(calls.invoke).toHaveBeenCalledWith('delete_history', { id: null, clearAll: true });
     await screen.findByText('暂无历史记录');
     expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
   });
@@ -233,10 +233,35 @@ describe('本地历史查询', () => {
     fireEvent.click(await screen.findByRole('button', { name: '加载更多' }));
     fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    expect(calls.invoke).toHaveBeenCalledWith('delete_history', { id: 3, clearAll: false });
     await waitFor(() => expect(screen.queryByText('原文3')).toBeNull());
     await act(async () => late.resolve(page(3)));
     expect(screen.queryByText('原文3')).toBeNull();
     expect(screen.getByText('原文2')).toBeTruthy();
+  });
+
+  it('删除未返回就离开并重进历史，完成后不再显示旧行', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    const removed = deferred<void>();
+    let deleted = false;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'list_history') return Promise.resolve(deleted ? { items: [], next_before: null } : page(6));
+      if (command === 'delete_history') return removed.promise;
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '历史记录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '历史记录' }));
+    // 回到历史页时，前一个页面提交的删除仍在执行，不能再读出旧快照。
+    await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+    expect(calls.invoke.mock.calls.filter(([name]) => name === 'list_history')).toHaveLength(1);
+    deleted = true;
+    await act(async () => removed.resolve());
+    await screen.findByText('暂无历史记录');
+    expect(screen.queryByText('原文6')).toBeNull();
   });
 
   it('无搜索匹配与空历史分别展示', async () => {

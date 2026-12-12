@@ -35,7 +35,7 @@ Promptly 使用 React、TypeScript、Tauri 2 和 Rust。界面与验收范围见
 | `register_editor`、`note_editor_edit`、`take_capture`、`begin_operation`、`cancel_operation` | 模拟运行时验证参数、票据与编辑版本。隔离真实窗口通过合成采集事件验证部分完整调用链。 |
 | `optimize` | 模拟运行时验证缺少配置和失效票据。隔离真实窗口使用固定结果验证成功路径，另有本机模拟服务及真实 Responses API 验证。 |
 | `copy_result`、`auto_copy` | 隔离窗口站通过模拟运行时 IPC、实际 Windows 剪贴板和实际工作进程检查成功与拒绝。自动复制使用指定隔离桌面的测试启动器。 |
-| `list_history`、`delete_history` | 按原文和正文检索本地记录，`query` 为字面关键词，`beforeId` 为上一页返回的 `next_before`。每页至多 30 条，末页游标为空。模拟运行时 IPC 验证查询、删除和清空，手动复制成功后的历史更新在隔离窗口站检查。 |
+| `list_history`、`delete_history` | 按原文和正文检索本地记录，`query` 为字面关键词，`beforeId` 为上一页返回的 `next_before`。每页至多 30 条，末页游标为空。删除单条必须传正数 `id` 和 `clearAll: false`，清空全部必须明确传 `clearAll: true` 且不提供有效编号。模拟 IPC 验证查询、删除及非法参数，隔离窗口站检查复制后回写。 |
 | `save_shortcut` | 隔离真实窗口通过设置界面验证冲突、保存和重启注册。 |
 
 `cargo test --manifest-path src-tauri/Cargo.toml ipc_tests` 使用 Tauri 模拟运行时和项目配置，检查本地 IPC 参数、过期票据、远程来源和未注册命令。导航源判断有独立测试。模拟运行时与应用共用通用命令注册清单。依赖真实窗口运行时的快捷键设置命令由真实窗口测试覆盖。模拟运行时不会启动真实 WebView，真实窗口的导航及生命周期仍需桌面验收。
@@ -54,7 +54,7 @@ Promptly 使用 React、TypeScript、Tauri 2 和 Rust。界面与验收范围见
 ### 本地存储
 
 - Key 保存在 Windows 凭据管理器中，普通数据库和日志不保存明文。所用库采用 `CRED_PERSIST_ENTERPRISE`，启用凭据漫游后可能随同一账户同步到其他设备，见 [Windows 凭据持久化说明](https://learn.microsoft.com/windows/win32/api/wincred/ns-wincred-credentialw)。删除 Key 前会请求确认。
-- 设置和历史存放在应用数据目录的 `promptly.sqlite3`。历史默认关闭。仅当请求开始到写入期间持续开启，才记录原文、结果、模式、模型、时间与待确认项。旧表自动补列，旧记录的待确认项为空。复制编辑后的正文会在历史开启时更新关联记录。关闭保存保留已有记录。
+- 设置和历史存放在应用数据目录的 `promptly.sqlite3`。历史默认关闭。仅当请求开始到写入期间持续开启，才记录原文、结果、模式、模型、时间与待确认项。旧表自动补列，旧记录的待确认项为空。手动复制编辑后的正文时，同样要求复制期间持续开启历史，复制成功后才更新关联记录。关闭保存保留已有记录。
 - 历史按新到旧每页 30 条，搜索会查找全部记录的原文和结果，按字面匹配，时间按本地时区显示。打开记录会替换工作台内容。删除一条和清空全部都需要确认，清空也会删除未加载和搜索未命中的记录。历史未加密，删除不保证安全擦除。
 
 ### 发送与采集

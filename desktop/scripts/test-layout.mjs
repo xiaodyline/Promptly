@@ -61,7 +61,10 @@ function mockDesktop() {
         case 'list_history':
           if (args.query === '长文本') return { items: [{ ...sample, model: 'x'.repeat(400), original: 'X'.repeat(600) }], next_before: null };
           return { items: history, next_before: null };
-        case 'delete_history': history = history.filter((item) => args.id !== null && item.id !== args.id); return;
+        case 'delete_history':
+          if (args.clearAll !== (args.id === null)) throw '删除范围不明确';
+          history = args.clearAll ? [] : history.filter((item) => item.id !== args.id);
+          return;
         case 'save_settings': return { ...settings, model: args.model, history_enabled: args.historyEnabled };
         default: throw new Error('未模拟命令 ' + command);
       }

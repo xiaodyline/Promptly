@@ -1,14 +1,13 @@
 import { Icon } from './Icon';
 import { modeLabel, type HistoryItem } from './domain';
-import { useHistory } from './useHistory';
+import type { HistoryState } from './useHistory';
 import type { Ask } from './ConfirmDialog';
 
 type Props = {
   enabled?: boolean;
-  refresh: number;
+  history: HistoryState;
   ask: Ask;
   onOpen: (item: HistoryItem) => void;
-  onDeleted: (id: number | null) => void;
   onSettings: () => void;
 };
 
@@ -26,8 +25,7 @@ export function formatHistoryTime(value: string) {
 }
 
 /** 搜索仅作用于本机原文与结果。清空始终作用于全部历史，确认时明确该范围。 */
-export function HistoryView({ enabled, refresh, ask, onOpen, onDeleted, onSettings }: Props) {
-  const history = useHistory(refresh, onDeleted);
+export function HistoryView({ enabled, history, ask, onOpen, onSettings }: Props) {
   const { items, query, phase, next, error, deleting, deleteError } = history;
 
   function confirmRemoval(item?: HistoryItem) {

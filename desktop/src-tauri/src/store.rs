@@ -33,6 +33,12 @@ const HISTORY_PAGE_SIZE: usize = 30;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HistoryPermit(i64);
 
+/// 把复制开始时仍允许修改的记录与许可绑定，防止切换开关后回写旧正文。
+pub struct HistoryEdit {
+    id: i64,
+    permit: HistoryPermit,
+}
+
 // 单个连接由互斥锁串行访问，保证设置和历史写入顺序一致。
 pub struct Store(pub Mutex<Connection>);
 
@@ -233,16 +239,34 @@ impl Store {
         Ok(HistoryPage { items, next_before })
     }
 
-    /// 用户成功复制编辑结果后，更新该次生成记录。
-    pub fn update_history(&self, id: i64, result: &str) -> Result<(), String> {
+    /// 仅在手动复制关联的记录时读取许可，无历史记录的正文可直接复制。
+    pub fn begin_edit(&self, id: Option<i64>) -> Result<Option<HistoryEdit>, String> {
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        Ok(self
+            .history_permit()?
+            .map(|permit| HistoryEdit { id, permit }))
+    }
+
+    /// 复制成功后，在写入语句内复核历史是否被关闭过。被删除的记录不会重建。
+    pub fn update_history(&self, edit: Option<HistoryEdit>, result: &str) -> Result<(), String> {
+        let Some(HistoryEdit {
+            id,
+            permit: HistoryPermit(revision),
+        }) = edit
+        else {
+            return Ok(());
+        };
         let conn = self
             .0
             .lock()
             .map_err(|_| "历史记录暂时不可用".to_string())?;
         conn.execute(
             "UPDATE history SET result=?1 WHERE id=?2
-             AND EXISTS(SELECT 1 FROM settings WHERE name='history_enabled' AND value='true')",
-            params![result, id],
+             AND EXISTS(SELECT 1 FROM settings WHERE name='history_enabled' AND value='true')
+             AND COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE name='history_revision'),0)=?3",
+            params![result, id, revision],
         )
         .map_err(|_| "无法更新历史记录")?;
         Ok(())
@@ -331,7 +355,9 @@ mod tests {
             .save_generation(current, "原文", "正文", "polish", "a", &questions)
             .unwrap()
             .unwrap();
-        store.update_history(id, "编辑").unwrap();
+        store
+            .update_history(store.begin_edit(Some(id)).unwrap(), "编辑")
+            .unwrap();
         let records = store.list_history().unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].result, "编辑");
@@ -401,13 +427,17 @@ mod tests {
             .save_history("第一行\n第二行", "初稿", "concise", "test")
             .unwrap()
             .unwrap();
-        store.update_history(id, "用户编辑").unwrap();
+        store
+            .update_history(store.begin_edit(Some(id)).unwrap(), "用户编辑")
+            .unwrap();
         assert_eq!(store.list_history().unwrap()[0].result, "用户编辑");
         settings.history_enabled = false;
         store
             .save_user_settings(&settings.model, settings.history_enabled)
             .unwrap();
-        store.update_history(id, "不应保存").unwrap();
+        store
+            .update_history(store.begin_edit(Some(id)).unwrap(), "不应保存")
+            .unwrap();
         assert_eq!(store.list_history().unwrap()[0].result, "用户编辑");
         store.delete_history(None).unwrap();
         assert!(store.list_history().unwrap().is_empty());
@@ -427,7 +457,9 @@ mod tests {
             .unwrap();
         assert_ne!(first, second);
         assert_eq!(store.list_history().unwrap().len(), 2);
-        store.update_history(second, "编辑后复制").unwrap();
+        store
+            .update_history(store.begin_edit(Some(second)).unwrap(), "编辑后复制")
+            .unwrap();
         let records = store.list_history().unwrap();
         assert_eq!(
             records.iter().find(|item| item.id == first).unwrap().result,
@@ -482,7 +514,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_ne!(old, new);
-        store.update_history(old, "不应写入").unwrap();
+        store
+            .update_history(store.begin_edit(Some(old)).unwrap(), "不应写入")
+            .unwrap();
         assert_eq!(store.list_history().unwrap()[0].result, "新结果");
     }
 

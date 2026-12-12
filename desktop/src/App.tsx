@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { Section } from './domain';
 import { HistoryView } from './HistoryView';
+import { useHistory } from './useHistory';
 import { Workspace } from './Workspace';
 import { useWorkspace } from './useWorkspace';
 import { useConfirmation } from './ConfirmDialog';
@@ -33,6 +34,8 @@ export default function App() {
     () => { dismiss(); config.setKeyInput(''); },
     () => setHistoryRevision((current) => current + 1),
   );
+  // 切换页面时保留在途删除，避免新页面在后端提交前取到旧记录。
+  const history = useHistory(section === 'history', historyRevision, workspace.detachHistory);
   const feedback = section === 'workspace' ? workspace.feedback : section === 'settings' ? config.feedback : null;
   const connection = config.ready ? config.saved?.model : config.connection;
 
@@ -74,8 +77,8 @@ export default function App() {
         </div>}
         {section === 'workspace' && <Workspace state={workspace} settings={config.saved}
           shortcutError={config.shortcutError} ask={ask} onSettings={() => navigate('settings')} />}
-        {section === 'history' && <HistoryView enabled={config.saved?.history_enabled} refresh={historyRevision}
-          onOpen={workspace.openHistory} onDeleted={workspace.detachHistory} onSettings={() => navigate('settings')} ask={ask} />}
+        {section === 'history' && <HistoryView enabled={config.saved?.history_enabled} history={history}
+          onOpen={workspace.openHistory} onSettings={() => navigate('settings')} ask={ask} />}
         {section === 'settings' && <SettingsView state={config} ask={ask} />}
       </div>
     </main>

@@ -4,8 +4,8 @@ import { message, type HistoryItem, type HistoryPage } from './domain';
 
 type Phase = 'initial' | 'more' | 'ready' | 'failed';
 
-/** 只在历史页挂载时查询。关键词改变、退出页面或删除会立即使先前的响应失效。 */
-export function useHistory(refresh: number, onDeleted: (id: number | null) => void) {
+/** 只在历史页可见时查询。退出页面会使查询失效，已经确认的删除仍需等待完成。 */
+export function useHistory(visible: boolean, refresh: number, onDeleted: (id: number | null) => void) {
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [query, setQuery] = useState('');
   const [next, setNext] = useState<number | null>(null);
@@ -36,6 +36,16 @@ export function useHistory(refresh: number, onDeleted: (id: number | null) => vo
   }
 
   useEffect(() => {
+    if (!visible) {
+      // 离开后不保留历史内容，但重新进入时必须等待正在执行的删除。
+      setQuery('');
+      setItems([]);
+      setNext(null);
+      setPhase('initial');
+      setError('');
+      setDeleteError('');
+      return;
+    }
     if (removing.current) {
       needsRefresh.current = true;
       return;
@@ -50,7 +60,7 @@ export function useHistory(refresh: number, onDeleted: (id: number | null) => vo
       window.clearTimeout(timer);
       sequence.current++;
     };
-  }, [query, refresh, retryAfterDelete]);
+  }, [visible, query, refresh, retryAfterDelete]);
 
   function search(value: string) {
     if (value === query) return;
@@ -68,7 +78,8 @@ export function useHistory(refresh: number, onDeleted: (id: number | null) => vo
     setError('');
     setDeleteError('');
     try {
-      await invoke('delete_history', { id });
+      // 清空需要独立的明确指令，不能让丢失的编号默认升级为删除全部。
+      await invoke('delete_history', { id, clearAll: id === null });
       // 仅移除目标，不重置已加载的其他页。即使旧请求迟到也不会带回删除项。
       setItems((previous) => id === null ? [] : previous.filter((item) => item.id !== id));
       if (id === null) {
@@ -95,3 +106,5 @@ export function useHistory(refresh: number, onDeleted: (id: number | null) => vo
     reload: () => load(query, next),
   };
 }
+
+export type HistoryState = ReturnType<typeof useHistory>;
