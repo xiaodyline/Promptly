@@ -13,7 +13,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
-use store::{HistoryItem, Settings, Store};
+use store::{HistoryItem, HistoryPermit, Settings, Store};
 #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
 use tauri::Listener;
 use tauri::{Emitter, Manager, State};
@@ -98,6 +98,7 @@ struct PendingCapture {
     editor: Option<EditorRevision>,
     capture_editor: Option<EditorRevision>,
     editor_session_counter: u64,
+    history_permit: Option<HistoryPermit>,
 }
 
 /// 在同一锁内管理采集版本和待交付结果，避免被新操作取代的采集重新出现。
@@ -109,15 +110,35 @@ struct RequestCoordinator {
 }
 
 impl RequestCoordinator {
-    /// 开始新操作并清除旧采集；快捷键采集沿用分配的请求票据。
+    /// 取消操作只递增版本并撤销许可，不依赖存储可用性。
     fn advance(&self) -> Result<(u64, u64), String> {
+        self.advance_with(None)
+    }
+
+    /// 在快捷键采集或手动快照之前取得许可，等待期间开启历史不会改变该请求。
+    fn start(&self, store: &Store) -> Result<(u64, u64), String> {
+        self.advance_with(store.history_permit()?)
+    }
+
+    /// 票据与保存许可共同更新，防止新旧请求之间串用。
+    fn advance_with(&self, permit: Option<HistoryPermit>) -> Result<(u64, u64), String> {
         let mut pending = self.pending.lock().map_err(|_| "捕获结果不可用")?;
         let ticket = self.revision.advance()?;
         let capture_revision = self.capture_revision.fetch_add(1, Ordering::SeqCst) + 1;
         pending.delivery = None;
+        pending.history_permit = permit;
         // 同一锁串行化快捷键开始与编辑通知，记录触发时已确认的编辑版本。
         pending.capture_editor = pending.editor.clone();
         Ok((ticket, capture_revision))
+    }
+
+    /// 从当前请求取得历史许可，拒绝已失效的票据。
+    fn history_permit(&self, ticket: u64) -> Result<Option<HistoryPermit>, String> {
+        let pending = self.pending.lock().map_err(|_| "请求状态不可用")?;
+        if !self.revision.is_current(ticket)? {
+            return Err("请求已取消或被新请求取代".into());
+        }
+        Ok(pending.history_permit)
     }
 
     /// 仅当采集版本和请求票据仍有效时交付；锁与新操作串行化。
@@ -269,6 +290,32 @@ mod request_tests {
         worker.join().unwrap();
         assert!(requests.take().unwrap().is_none());
         assert!(!requests.revision.is_current(ticket).unwrap());
+    }
+
+    #[test]
+    fn history_permission_belongs_to_the_request_before_capture_or_snapshot() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let requests = RequestCoordinator::default();
+        let (disabled, _) = requests.start(&store).unwrap();
+        store.save_user_settings("test", true).unwrap();
+        assert!(requests.history_permit(disabled).unwrap().is_none());
+        let (active, _) = requests.start(&store).unwrap();
+        assert!(requests.history_permit(disabled).is_err());
+        let permit = requests.history_permit(active).unwrap();
+        assert!(permit.is_some());
+        store.save_user_settings("test", false).unwrap();
+        store.save_user_settings("test", true).unwrap();
+        assert_eq!(requests.history_permit(active).unwrap(), permit);
+        assert_eq!(
+            store
+                .save_generation(permit, "旧原文", "旧结果", "polish", "test", &[])
+                .unwrap(),
+            None
+        );
+        let (current, _) = requests.start(&store).unwrap();
+        assert_ne!(requests.history_permit(current).unwrap(), permit);
+        requests.advance().unwrap();
+        assert!(requests.history_permit(current).is_err());
     }
 
     #[test]
@@ -1149,7 +1196,7 @@ async fn begin_operation(
         }
         ticket
     } else {
-        state.requests.advance()?.0
+        state.requests.start(&state.store)?.0
     };
     // 手动请求建立新基准；快捷键请求沿用捕获时的基准，不得悄悄重置。
     let marker = if from_capture {
@@ -1185,9 +1232,7 @@ async fn optimize(
     mode: String,
 ) -> Result<Delivered, String> {
     // 请求排队期间若已被取消，就不再读取凭据或向服务端发送文本。
-    if !state.requests.revision.is_current(ticket)? {
-        return Err("请求已取消或被新请求取代".into());
-    }
+    let permit = state.requests.history_permit(ticket)?;
     let settings = state.store.settings()?;
     let key = state.credentials.read()?.ok_or("请先配置 OpenAI API Key")?;
     let result = state
@@ -1207,11 +1252,13 @@ async fn optimize(
         .revision
         .if_current(ticket, || {
             Ok(
-                match state.store.save_history(
+                match state.store.save_generation(
+                    permit,
                     &original,
                     &result.optimized_text,
                     &mode,
                     &settings.model,
+                    &result.questions,
                 ) {
                     Ok(id) => (id, None),
                     Err(error) => (None, Some(error)),
@@ -1351,7 +1398,7 @@ pub fn run() {
                     let sequence = capture::clipboard_sequence();
                     let handle = app.clone();
                     let state = app.state::<AppState>();
-                    let Ok((ticket, revision)) = state.requests.advance() else {
+                    let Ok((ticket, revision)) = state.requests.start(&state.store) else {
                         return;
                     };
                     // 先通知界面记录原文编辑版本，采集期间的新输入不能被迟到结果覆盖。
@@ -1417,7 +1464,7 @@ pub fn run() {
                 let handle = app.handle().clone();
                 app.listen("promptly-private-trigger", move |_| {
                     let state = handle.state::<AppState>();
-                    let Ok((ticket, revision)) = state.requests.advance() else {
+                    let Ok((ticket, revision)) = state.requests.start(&state.store) else {
                         return;
                     };
                     let _ = handle.emit("promptly-capture-start", ticket);

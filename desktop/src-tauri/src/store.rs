@@ -17,13 +17,18 @@ pub struct HistoryItem {
     pub mode: String,
     pub model: String,
     pub created_at: String,
+    pub questions: Vec<String>,
 }
+
+/// 仅在历史开启时签发。每次关闭都会使此前签发的所有许可失效。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HistoryPermit(i64);
 
 // 单个连接由互斥锁串行访问，保证设置和历史写入顺序一致。
 pub struct Store(pub Mutex<Connection>);
 
 impl Store {
-    /// 打开本地数据库并建立首版表结构；历史默认关闭。
+    /// 打开本地数据库并兼容旧表结构，历史默认关闭。
     pub fn open(path: &Path) -> Result<Self, String> {
         let connection = Connection::open(path).map_err(|_| "无法打开本地数据库".to_string())?;
         Self::from_connection(connection)
@@ -36,7 +41,11 @@ impl Store {
                 id INTEGER PRIMARY KEY AUTOINCREMENT, original TEXT NOT NULL, result TEXT NOT NULL,
                 mode TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );").map_err(|_| "无法初始化本地数据库".to_string())?;
-        let schema: String = connection
+        // 多个实例可能同时启动。先取得写锁再检查表结构，避免重复迁移。
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| "无法升级历史表")?;
+        let schema: String = tx
             .query_row(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='history'",
                 [],
@@ -45,9 +54,6 @@ impl Store {
             .map_err(|_| "无法读取历史表结构".to_string())?;
         if !schema.to_ascii_uppercase().contains("AUTOINCREMENT") {
             // 旧表可能复用已删除的编号；迁移后旧界面无法误更新新记录。
-            let tx = connection
-                .transaction()
-                .map_err(|_| "无法升级历史表".to_string())?;
             tx.execute_batch("CREATE TABLE history_migrated (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, original TEXT NOT NULL, result TEXT NOT NULL,
                     mode TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -57,8 +63,20 @@ impl Store {
                 DROP TABLE history;
                 ALTER TABLE history_migrated RENAME TO history;")
                 .map_err(|_| "无法升级历史表".to_string())?;
-            tx.commit().map_err(|_| "无法升级历史表".to_string())?;
         }
+        // 旧记录没有待确认项，默认空列表也允许旧版本继续写入原有字段。
+        let has_questions: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('history') WHERE name='questions')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| "无法检查待确认项字段")?;
+        if !has_questions {
+            tx.execute_batch("ALTER TABLE history ADD COLUMN questions TEXT NOT NULL DEFAULT '[]'")
+                .map_err(|_| "无法升级历史表")?;
+        }
+        tx.commit().map_err(|_| "无法升级历史表")?;
         Ok(Self(Mutex::new(connection)))
     }
 
@@ -93,6 +111,15 @@ impl Store {
             tx.execute("INSERT INTO settings(name,value) VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET value=excluded.value", params![name, value])
                 .map_err(|_| "无法保存设置".to_string())?;
         }
+        // 关闭与失效操作必须原子提交，即便之后马上重新开启也不能追溯保存。
+        if !history_enabled {
+            tx.execute(
+                "INSERT INTO settings(name,value) VALUES('history_revision','1')
+                 ON CONFLICT(name) DO UPDATE SET value=CAST(value AS INTEGER)+1",
+                [],
+            )
+            .map_err(|_| "无法更新历史保存状态")?;
+        }
         tx.commit().map_err(|_| "无法保存设置".to_string())
     }
 
@@ -104,7 +131,43 @@ impl Store {
         Ok(())
     }
 
-    /// 写入前在同一锁内重新检查历史开关，防止关闭后迟到请求落盘。
+    /// 请求启动时只记录许可版本，不将授权交给可修改的前端。
+    pub fn history_permit(&self) -> Result<Option<HistoryPermit>, String> {
+        let conn = self.0.lock().map_err(|_| "历史记录暂时不可用")?;
+        conn.query_row(
+            "SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE name='history_revision'),0)
+             WHERE EXISTS(SELECT 1 FROM settings WHERE name='history_enabled' AND value='true')",
+            [], |row| row.get(0).map(HistoryPermit),
+        ).optional().map_err(|_| "无法读取历史设置".into())
+    }
+
+    /// 在同一条 SQL 内复核开关与许可，覆盖多个实例同时操作同一数据库的场景。
+    pub fn save_generation(
+        &self,
+        permit: Option<HistoryPermit>,
+        original: &str,
+        result: &str,
+        mode: &str,
+        model: &str,
+        questions: &[String],
+    ) -> Result<Option<i64>, String> {
+        let Some(HistoryPermit(revision)) = permit else {
+            return Ok(None);
+        };
+        let questions = serde_json::to_string(questions).map_err(|_| "无法保存待确认项")?;
+        let conn = self.0.lock().map_err(|_| "历史记录暂时不可用")?;
+        let inserted = conn.execute(
+            "INSERT INTO history(original,result,mode,model,questions)
+             SELECT ?1,?2,?3,?4,?5
+             WHERE EXISTS(SELECT 1 FROM settings WHERE name='history_enabled' AND value='true')
+               AND COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE name='history_revision'),0)=?6",
+            params![original, result, mode, model, questions, revision],
+        ).map_err(|_| "无法保存历史记录")?;
+        Ok((inserted == 1).then(|| conn.last_insert_rowid()))
+    }
+
+    /// 测试夹具直接插入一条无待确认项的记录，正式请求必须传入启动时的许可。
+    #[cfg(test)]
     pub fn save_history(
         &self,
         original: &str,
@@ -112,27 +175,7 @@ impl Store {
         mode: &str,
         model: &str,
     ) -> Result<Option<i64>, String> {
-        let conn = self
-            .0
-            .lock()
-            .map_err(|_| "历史记录暂时不可用".to_string())?;
-        let enabled: Option<String> = conn
-            .query_row(
-                "SELECT value FROM settings WHERE name='history_enabled'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|_| "无法读取历史设置".to_string())?;
-        if enabled.as_deref() != Some("true") {
-            return Ok(None);
-        }
-        conn.execute(
-            "INSERT INTO history(original,result,mode,model) VALUES(?1,?2,?3,?4)",
-            params![original, result, mode, model],
-        )
-        .map_err(|_| "无法保存历史记录".to_string())?;
-        Ok(Some(conn.last_insert_rowid()))
+        self.save_generation(self.history_permit()?, original, result, mode, model, &[])
     }
 
     /// 查询最近的本地记录，不包含任何凭据。
@@ -141,7 +184,7 @@ impl Store {
             .0
             .lock()
             .map_err(|_| "历史记录暂时不可用".to_string())?;
-        let mut statement = conn.prepare("SELECT id,original,result,mode,model,created_at FROM history ORDER BY id DESC LIMIT 200")
+        let mut statement = conn.prepare("SELECT id,original,result,mode,model,created_at,questions FROM history ORDER BY id DESC LIMIT 200")
             .map_err(|_| "无法读取历史记录".to_string())?;
         let items = statement
             .query_map([], |row| {
@@ -152,6 +195,8 @@ impl Store {
                     mode: row.get(3)?,
                     model: row.get(4)?,
                     created_at: row.get(5)?,
+                    // 个别旧数据损坏时仍允许用户取回原文和正文。
+                    questions: serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default(),
                 })
             })
             .map_err(|_| "无法读取历史记录".to_string())?;
@@ -166,21 +211,12 @@ impl Store {
             .0
             .lock()
             .map_err(|_| "历史记录暂时不可用".to_string())?;
-        let enabled: Option<String> = conn
-            .query_row(
-                "SELECT value FROM settings WHERE name='history_enabled'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|_| "无法读取历史设置".to_string())?;
-        if enabled.as_deref() == Some("true") {
-            conn.execute(
-                "UPDATE history SET result=?1 WHERE id=?2",
-                params![result, id],
-            )
-            .map_err(|_| "无法更新历史记录".to_string())?;
-        }
+        conn.execute(
+            "UPDATE history SET result=?1 WHERE id=?2
+             AND EXISTS(SELECT 1 FROM settings WHERE name='history_enabled' AND value='true')",
+            params![result, id],
+        )
+        .map_err(|_| "无法更新历史记录")?;
         Ok(())
     }
 
@@ -203,6 +239,53 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generation_requires_uninterrupted_permission_and_preserves_questions() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let disabled = store.history_permit().unwrap();
+        store.save_user_settings("a", true).unwrap();
+        let old = store.history_permit().unwrap();
+        store.save_user_settings("a", false).unwrap();
+        store.save_user_settings("a", true).unwrap();
+        let current = store.history_permit().unwrap();
+        store.save_user_settings("b", true).unwrap();
+        let questions = vec!["目标是谁？".into(), "保留“换行”\n吗？".into()];
+        for permit in [disabled, old] {
+            assert_eq!(
+                store
+                    .save_generation(permit, "原文", "正文", "polish", "a", &questions)
+                    .unwrap(),
+                None
+            );
+        }
+        let id = store
+            .save_generation(current, "原文", "正文", "polish", "a", &questions)
+            .unwrap()
+            .unwrap();
+        store.update_history(id, "编辑").unwrap();
+        let records = store.list_history().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].result, "编辑");
+        assert_eq!(records[0].questions, questions);
+    }
+
+    #[test]
+    fn previous_release_rows_and_legacy_inserts_survive_question_migration() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, original TEXT NOT NULL, result TEXT NOT NULL, mode TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+            INSERT INTO history(id,original,result,mode,model,created_at) VALUES(42,'旧原文','旧结果','polish','model','2026-01-01 00:00:00');").unwrap();
+        let store = Store::from_connection(conn).unwrap();
+        store.0.lock().unwrap().execute_batch(
+            "INSERT INTO history(original,result,mode,model) VALUES('兼容写入','结果','concise','model');"
+        ).unwrap();
+        let reopened = Store::from_connection(store.0.into_inner().unwrap()).unwrap();
+        let rows = reopened.list_history().unwrap();
+        assert_eq!(rows[1].id, 42);
+        assert_eq!(rows[1].created_at, "2026-01-01 00:00:00");
+        assert_eq!(rows[0].id, 43);
+        assert!(rows.iter().all(|row| row.questions.is_empty()));
+    }
 
     #[test]
     fn history_defaults_off_and_disable_blocks_late_write() {
@@ -322,7 +405,9 @@ mod tests {
             INSERT INTO history(original,result,mode,model) VALUES('旧原文','旧结果','polish','model');").unwrap();
         let store = Store::from_connection(conn).unwrap();
         store.save_user_settings("model", true).unwrap();
-        let old = store.list_history().unwrap()[0].id;
+        let legacy = store.list_history().unwrap();
+        assert!(legacy[0].questions.is_empty());
+        let old = legacy[0].id;
         store.delete_history(Some(old)).unwrap();
         let new = store
             .save_history("新原文", "新结果", "polish", "model")
@@ -360,7 +445,14 @@ mod tests {
             assert!(!store.settings().unwrap().history_enabled);
             store.save_user_settings("test-model", true).unwrap();
             store
-                .save_history("已保存原文", "结果", "polish", "test-model")
+                .save_generation(
+                    store.history_permit().unwrap(),
+                    "已保存原文",
+                    "结果",
+                    "polish",
+                    "test-model",
+                    &["保留问题？".into()],
+                )
                 .unwrap();
             store.save_user_settings("test-model", false).unwrap();
             assert!(
@@ -375,6 +467,7 @@ mod tests {
         let history = reopened.list_history().unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].original, "已保存原文");
+        assert_eq!(history[0].questions, ["保留问题？"]);
         // 使用独立磁盘数据库验证删除持久化，不触碰真实用户历史。
         reopened.delete_history(Some(history[0].id)).unwrap();
         drop(reopened);
