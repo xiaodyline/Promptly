@@ -1,6 +1,5 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-// @ts-expect-error 当前模板未引入 Node 类型定义
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 

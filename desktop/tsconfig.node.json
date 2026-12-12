@@ -1,6 +1,9 @@
 {
   "compilerOptions": {
     "composite": true,
+    "strict": true,
+    "types": ["node"],
+    "tsBuildInfoFile": "node_modules/.tmp/vite.tsbuildinfo",
     "skipLibCheck": true,
     "module": "ESNext",
     "moduleResolution": "bundler",
