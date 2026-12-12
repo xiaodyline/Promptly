@@ -1,7 +1,7 @@
 // 仅描述前端可见的 IPC 字段，已保存的凭据始终留在 Rust 端。
 export type Mode = 'concise' | 'polish';
-export type Settings = { model: string; history_enabled: boolean; shortcut: string };
-export type PublicSettings = { settings: Settings; key_configured: boolean; shortcut_error: string | null };
+export type Settings = { model: string; history_enabled: boolean; shortcut: string; popup_enabled: boolean };
+export type PublicSettings = { settings: Settings; key_configured: boolean; shortcut_error: string | null; popup_error: string | null };
 export type ClipboardMarker = { sequence: number; owner: string; formats: number[]; digest: string };
 export type Captured = { text: string; source: string; clipboard_marker: ClipboardMarker | null; ticket: number; editor_baseline: { session: number; revision: number; result_revision: number } | null };
 export type OperationStart = { ticket: number; clipboard_marker: ClipboardMarker | null };

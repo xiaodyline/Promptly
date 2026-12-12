@@ -27,19 +27,31 @@ function mockDesktop() {
     model: 'example-model', mode: 'polish', questions: ['本周有哪些具体进展和问题？'],
     created_at: '2026-12-10 06:31:00', id: 8,
   };
-  const settings = { model: sample.model, history_enabled: true, shortcut: 'Ctrl+Alt+Shift+P' };
+  const settings = { model: sample.model, history_enabled: true, shortcut: 'Ctrl+Alt+Shift+P', popup_enabled: false };
   let history = [
     sample,
     { ...sample, id: 7, mode: 'concise', created_at: '2026-12-09 02:12:00', original: '我有一份用户反馈，麻烦你看看能不能帮我把重复意见合并一下。', result: '请合并用户反馈中重复的意见。' },
     { ...sample, id: 6, created_at: '2026-12-08 12:40:00', original: '帮我把这段技术文档改成给初学者看的版本，保留示例代码。', result: '请将这段技术文档改写为初学者易懂的版本，保留示例代码。' },
   ];
+  const popup = location.search.startsWith('?popup');
+  const longPopup = location.search === '?popup-long';
+  window.isTauri = true;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: popup ? 'selection' : 'main' } },
     transformCallback: () => 1,
     async invoke(command, args) {
       switch (command) {
         case 'plugin:event|listen': case 'register_editor': return 1;
         case 'plugin:event|unlisten': case 'note_editor_edit': case 'take_capture': case 'cancel_operation': return null;
+        case 'set_popup_enabled': return args.enabled;
+        case 'selection_snapshot': return { id: 7, text: longPopup ? sample.original.repeat(50) : sample.original, pinned: false, revision: 0 };
+        case 'fit_selection': window.popupHeight = args.height; return;
+        case 'selection_action': return;
+        case 'optimize_selection':
+          return { optimized_text: longPopup ? '长结果'.repeat(300) : sample.result,
+            questions: longPopup ? ['X'.repeat(600), '问题'.repeat(300)] : sample.questions,
+            history_id: null, history_warning: null };
         case 'get_settings':
           if (location.search === '?first') {
             return { settings: { ...settings, model: '', history_enabled: false }, key_configured: false, shortcut_error: null };
@@ -59,7 +71,7 @@ function mockDesktop() {
             history_id: null, history_warning: null };
         }
         case 'auto_copy': return 'skipped';
-        case 'copy_result': return { history_warning: null };
+        case 'copy_result': case 'copy_selection': return { history_warning: null };
         case 'list_history':
           if (args.query === '长文本') return { items: [{ ...sample, model: 'x'.repeat(400), original: 'X'.repeat(600) }], next_before: null };
           return { items: history, next_before: null };
@@ -82,7 +94,7 @@ async function verifyLayout(page, width, stage, controls = []) {
   });
   await page.screenshot({ path: join(output, width + '-' + stage + '.png'), animations: 'disabled' });
   const overflow = await page.evaluate(() => [...document.querySelectorAll(
-    'html, body, main, .page, .editor-card, .card-title, .editor-tools, .history-toolbar, .panel, dialog[open]',
+    'html, body, main, .page, .editor-card, .card-title, .editor-tools, .history-toolbar, .panel, dialog[open], .selection-card, .popup-footer, .popup-source',
   )].filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.className || node.nodeName));
   assert.deepEqual(overflow, [], width + ' ' + stage + ' 存在横向溢出 ' + overflow);
   for (const name of controls) {
@@ -98,9 +110,8 @@ async function verifyLayout(page, width, stage, controls = []) {
   }
 }
 
-const browser = await chromium.launch({ channel: process.env.PROMPTLY_TEST_BROWSER || 'msedge', headless: true });
-try {
-  for (const [width, height] of [[1060, 760], [760, 580], [880, 650], [1440, 900], [744, 542]]) {
+/** 所有窗口只读取本次 dist 和合成数据，阻止测试页面意外连接外部资源。 */
+async function createPage(browser, width, height) {
     const page = await browser.newPage({ viewport: { width, height }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
     const errors = [];
     page.setDefaultTimeout(5000);
@@ -115,6 +126,48 @@ try {
       return route.fulfill({ path });
     });
     await page.addInitScript(mockDesktop);
+    return { page, errors };
+}
+
+/** 用前端实际提交给 Windows 的高度复现原生窗口，避免大视口掩盖裁切或按钮遮挡。 */
+async function popupLayout(page, stage, controls) {
+  await page.waitForFunction(() => {
+    const frame = document.querySelector('.popup-frame');
+    return frame && window.popupHeight === Math.ceil(frame.getBoundingClientRect().height);
+  });
+  const height = await page.evaluate(() => window.popupHeight);
+  assert.ok(height <= 600, '浮窗不应超过最高限制 ' + height);
+  const { width } = page.viewportSize();
+  await page.setViewportSize({ width, height });
+  await verifyLayout(page, width, stage, ['固定浮窗', '关闭浮窗', ...controls]);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1));
+}
+
+const browser = await chromium.launch({ channel: process.env.PROMPTLY_TEST_BROWSER || 'msedge', headless: true });
+try {
+  for (const width of [400, 340]) {
+    const { page, errors } = await createPage(browser, width, 188);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    await page.goto(origin + '/?popup');
+    await popupLayout(page, 'preview', ['简洁', '润色']);
+    await button('润色').click();
+    await button('复制').waitFor();
+    await popupLayout(page, 'popup-result', ['简洁', '润色', '复制']);
+    await button('复制').click();
+    await button('已复制').waitFor();
+    await page.goto(origin + '/?popup-long');
+    await button('展开原文').click();
+    await button('简洁').click();
+    await button('复制').waitFor();
+    await popupLayout(page, 'popup-long', ['收起原文', '复制']);
+    await button('收起原文').click();
+    await popupLayout(page, 'popup-collapsed', ['展开原文', '复制']);
+    assert.deepEqual(errors, []);
+    await page.close();
+    console.log(width + ' 划词预览、展开、长文本和操作范围通过');
+  }
+  for (const [width, height] of [[1060, 760], [760, 580], [880, 650], [1440, 900], [744, 542]]) {
+    const { page, errors } = await createPage(browser, width, height);
     await page.goto(origin);
     const button = (name) => page.getByRole('button', { name, exact: true });
     const original = page.getByLabel('原始需求', { exact: true });
@@ -163,6 +216,9 @@ try {
     await button('取消').click();
     await button('设置').click();
     await verifyLayout(page, width, 'settings', ['保存 Key', '保存快捷键', '保存设置']);
+    await page.getByRole('switch', { name: '划词后自动显示浮窗' }).click();
+    await page.getByText('划词浮窗已开启。').waitFor();
+    await verifyLayout(page, width, 'popup-enabled');
     await page.getByLabel('模型', { exact: true }).fill('model-'.repeat(120));
     await button('保存设置').click();
     await page.getByText('设置已保存。').waitFor();

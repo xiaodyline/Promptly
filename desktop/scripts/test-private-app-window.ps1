@@ -41,7 +41,8 @@ try {
     }
     $before = [PromptlyPrivateWindowSequence]::GetClipboardSequenceNumber()
     $process = [Diagnostics.Process]::Start($info)
-    $deadline = [DateTime]::UtcNow.AddSeconds(120)
+    # 双窗口、重启与快捷键冲突分三个独立桌面运行，子探针分别限制各阶段等待。
+    $deadline = [DateTime]::UtcNow.AddSeconds(180)
     while (-not $process.WaitForExit(5000)) {
         if ([DateTime]::UtcNow -ge $deadline) { $process.Kill(); $process.WaitForExit(); throw '窗口探针超时' }
     }

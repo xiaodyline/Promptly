@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import type { Section } from './domain';
 import { HistoryView } from './HistoryView';
 import { useHistory } from './useHistory';
@@ -29,6 +30,18 @@ export default function App() {
     if (main.current && section !== next) main.current.scrollTop = 0;
     setSection(next);
   }
+  // 浮窗只通知导航或历史变化，不把原文和结果写进工作台的编辑会话。
+  const handlePopup = useEffectEvent((action: string) => {
+    if (action === 'settings') navigate('settings');
+    if (action === 'history') setHistoryRevision((current) => current + 1);
+  });
+  useEffect(() => {
+    let disposed = false;
+    const stop = listen<string>('promptly-popup-action', ({ payload }) => {
+      if (!disposed) handlePopup(payload);
+    }).catch(() => undefined);
+    return () => { disposed = true; void stop.then((unlisten) => unlisten?.()); };
+  }, []);
   const workspace = useWorkspace(
     () => navigate('workspace'),
     () => { dismiss(); config.setKeyInput(''); },

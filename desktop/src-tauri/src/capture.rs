@@ -22,6 +22,7 @@ use windows::Win32::UI::{
         CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
         UIA_TextPatternId,
     },
+    HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
     WindowsAndMessaging::GetForegroundWindow,
 };
 
@@ -80,8 +81,36 @@ pub fn worker_main() -> bool {
         .get(2)
         .and_then(|value| value.parse::<isize>().ok())
         .unwrap_or(0);
-    let selection = args.get(3).map(String::as_str) == Some("selection");
-    let result = inspect(hwnd, selection).unwrap_or(WorkerResult {
+    let mode = args.get(3).map(String::as_str);
+    let selection = mode == Some("selection");
+    let point = args
+        .get(4)
+        .and_then(|x| x.parse::<i32>().ok())
+        .zip(args.get(5).and_then(|y| y.parse::<i32>().ok()));
+    let result = if mode == Some("popup")
+        && let Some(point) = point
+    {
+        // 探针早于 Tauri 初始化退出，需自行使用与主进程相同的物理坐标，避免 125% 等缩放下错判。
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        // Edge 冷启动时首次请求可能只激活辅助功能树。仅在接口暂不可用时重试一次，
+        // 新一轮仍需完整通过焦点、控件归属、鼠标位置和密码检查。
+        let first = inspect(hwnd, true, Some(point));
+        if first
+            .as_ref()
+            .is_ok_and(|value| value.status == "unsupported")
+            && foreground_window() == hwnd
+        {
+            thread::sleep(Duration::from_millis(180));
+            inspect(hwnd, true, Some(point))
+        } else {
+            first
+        }
+    } else {
+        inspect(hwnd, selection, None)
+    }
+    .unwrap_or(WorkerResult {
         status: "unavailable".into(),
         identity: vec![],
         text: None,
@@ -242,15 +271,59 @@ fn same_safe_target(initial: &WorkerResult, current: &WorkerResult) -> bool {
         && initial.identity == current.identity
 }
 
+/// 自动划词只接受当前控件明确返回的非空选区。不建立剪贴板快照，也不走快捷键兜底。
+pub fn popup_selection(
+    hwnd: isize,
+    point: (i32, i32),
+    canceled: impl Fn() -> bool,
+) -> Option<String> {
+    if hwnd == 0 || foreground_window() != hwnd || canceled() {
+        return None;
+    }
+    // 鼠标再次按下后旧选区立即失效，慢控件不能在用户开始下一项工作后弹窗。
+    let result = run_worker_until(
+        hwnd,
+        "popup",
+        Some(point),
+        Duration::from_millis(1200),
+        &|| canceled() || foreground_window() != hwnd,
+    )?;
+    if canceled() || foreground_window() != hwnd {
+        return None;
+    }
+    verified_text(result)
+}
+
+fn verified_text(result: WorkerResult) -> Option<String> {
+    if result.status != "selected" || result.identity.is_empty() {
+        return None;
+    }
+    result
+        .text
+        .filter(|text| !text.trim().is_empty() && text.len() <= MAX_TEXT && !text.contains('\0'))
+}
+
 // 单次探针独立运行，避免不稳定的 UI Automation 提供程序卡死主进程。
 fn run_worker(hwnd: isize, selection: bool) -> Option<WorkerResult> {
+    let mode = if selection { "selection" } else { "preflight" };
+    run_worker_until(hwnd, mode, None, WORKER_TIMEOUT, &|| false)
+}
+
+// 超时或目标发生变化都回收本次子进程及读管道的线程，不留下继续读取的探针。
+fn run_worker_until(
+    hwnd: isize,
+    mode: &str,
+    point: Option<(i32, i32)>,
+    timeout: Duration,
+    canceled: &impl Fn() -> bool,
+) -> Option<WorkerResult> {
     let exe = std::env::current_exe().ok()?;
-    let mut child = Command::new(exe)
-        .args([
-            WORKER_ARG,
-            &hwnd.to_string(),
-            if selection { "selection" } else { "preflight" },
-        ])
+    let mut worker = Command::new(exe);
+    worker.args([WORKER_ARG, &hwnd.to_string(), mode]);
+    if let Some((x, y)) = point {
+        worker.args([x.to_string(), y.to_string()]);
+    }
+    let mut child = worker
         .creation_flags(0x08000000)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -276,7 +349,7 @@ fn run_worker(hwnd: isize, selection: bool) -> Option<WorkerResult> {
                 }
                 return serde_json::from_slice(&bytes).ok();
             }
-            Ok(None) if started.elapsed() < WORKER_TIMEOUT => {
+            Ok(None) if started.elapsed() < timeout && !canceled() => {
                 thread::sleep(Duration::from_millis(20))
             }
             _ => {
@@ -320,7 +393,11 @@ unsafe fn runtime_id(element: &IUIAutomationElement) -> windows::core::Result<Ve
 }
 
 // 子进程中运行 UIA；返回值仅经匿名管道传递，不写入日志或磁盘。
-fn inspect(hwnd: isize, selection: bool) -> windows::core::Result<WorkerResult> {
+fn inspect(
+    hwnd: isize,
+    selection: bool,
+    point: Option<(i32, i32)>,
+) -> windows::core::Result<WorkerResult> {
     unsafe {
         // 独立工作进程没有消息循环；UIA 客户端使用 MTA，避免 STA 消息调度导致卡住。
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
@@ -363,7 +440,25 @@ fn inspect(hwnd: isize, selection: bool) -> windows::core::Result<WorkerResult> 
                     text: None,
                 });
             }
-            read_selection(&focused, identity)
+            // 拖动标题栏或其他控件不应弹出焦点输入框里仍然保留的旧选区。
+            if let Some((x, y)) = point {
+                let rect = focused.CurrentBoundingRectangle()?;
+                if x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom {
+                    return Ok(empty("off_target"));
+                }
+            }
+            let result = read_selection(&focused, identity)?;
+            // 自动浮窗只启动一次探针，在同一 MTA 内复核焦点和保护状态，避免多次冷启动。
+            if result.status == "selected" {
+                let current = automation.GetFocusedElement()?;
+                if current.CurrentIsPassword()?.as_bool() {
+                    return Ok(empty("protected"));
+                }
+                if runtime_id(&current)? != result.identity || foreground_window() != hwnd {
+                    return Ok(empty("unavailable"));
+                }
+            }
+            Ok(result)
         })();
         CoUninitialize();
         result
@@ -511,6 +606,34 @@ mod tests {
             identity: identity.to_vec(),
             text: None,
         }
+    }
+
+    #[test]
+    fn popup_drops_unsupported_protected_or_ambiguous_selections() {
+        for status in [
+            "protected",
+            "unsupported",
+            "empty",
+            "unavailable",
+            "too_long",
+        ] {
+            let mut probe = target(status, &[1]);
+            probe.text = Some("不能交付".into());
+            assert!(verified_text(probe).is_none());
+        }
+        for (ids, text) in [
+            (vec![], "缺少标识"),
+            (vec![1], "  \n"),
+            (vec![2], "无效\0文本"),
+        ] {
+            let mut probe = target("selected", &ids);
+            probe.text = Some(text.into());
+            assert!(verified_text(probe).is_none());
+        }
+        let mut probe = target("selected", &[1]);
+        probe.text = Some("保留\n换行".into());
+        assert_eq!(verified_text(probe).as_deref(), Some("保留\n换行"));
+        assert!(popup_selection(0, (1, 2), || false).is_none());
     }
 
     #[test]

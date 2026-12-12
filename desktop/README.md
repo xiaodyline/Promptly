@@ -1,6 +1,6 @@
-# Promptly 桌面应用 0.2.0
+# Promptly 桌面应用 0.3.0
 
-Promptly 使用 React、TypeScript、Tauri 2 和 Rust。界面与验收范围见 [0.2.0 审查记录](evaluation/workspace-0.2.0.md)。原 Windows MVP 已[归档](../openspec/changes/archive/2026-12-12-promptly-windows-mvp/)，其中的实机观察只代表当时环境。
+Promptly 使用 React、TypeScript、Tauri 2 和 Rust。0.3.0 加入[可开关的划词浮窗](evaluation/selection-popup-0.3.0.md)。既有工作台和 Windows MVP 的验证范围分别见 [0.2.0 审查记录](evaluation/workspace-0.2.0.md)和 [MVP 归档](../openspec/changes/archive/2026-12-12-promptly-windows-mvp/)。
 
 ## 运行和构建
 
@@ -17,17 +17,21 @@ Promptly 使用 React、TypeScript、Tauri 2 和 Rust。界面与验收范围见
 | 生成 Windows 可执行文件 | `npm run tauri build -- --no-bundle` |
 | 将刚构建的程序打成未签名的 NSIS 安装包 | `npm run tauri -- bundle --bundles nsis --ci --no-sign --no-binary-patching` |
 | 使用 PowerShell 7 和 7-Zip 核对安装包版本、架构和内含程序 SHA-256 | `./scripts/verify-windows-package.ps1` |
+| 用当前发布程序检查 Edge 选区、鼠标位置及密码框 | `node scripts/test-browser-selection.mjs --release` |
+| 在非激活桌面验证工作台和划词浮窗 | `./scripts/test-private-app-window.ps1` |
 | 用当前发布程序验证非前台目标会被拒绝 | `./scripts/test-private-desktop-hotkey.ps1 -FocusProbe` |
 
 `npm run build` 先检查版本和类型，再用 Vite 生成 `dist`。单独运行 `npm run dev` 仅启动 Vite，桌面 IPC 需要 Tauri。前端的 `useEditorBridge` 接收窗口与采集事件，`useWorkspace` 协调请求和编辑，`useSettings`、`useHistory` 分别负责设置和历史。全局快捷键由 Rust 后端注册。
 
-布局回归使用本机 Edge 和模拟 IPC，截图写入 `src-tauri/target/layout`。发布程序和安装包分别位于 `src-tauri/target/release/promptly.exe` 与 `src-tauri/target/release/bundle/nsis/`。测试时的合成响应仅在调试构建和隔离脚本中启用。
+布局回归使用本机 Edge 和模拟 IPC，覆盖 5 种工作台尺寸与 340、400 像素宽的浮窗，截图写入 `src-tauri/target/layout`。发布程序和安装包分别位于 `src-tauri/target/release/promptly.exe` 与 `src-tauri/target/release/bundle/nsis/`。测试时的合成响应仅在调试构建和隔离脚本中启用。
 
 ## 前后端边界
 
-主窗口加载应用打包的本地页面，生产环境 CSP 将脚本限制在本地，样式允许本地资源和内联样式，前端连接仅允许 Tauri IPC。开发环境额外允许本地 Vite WebSocket。导航守卫只允许 Tauri 本地源和 `about:blank`，调试构建额外允许 `http://localhost:1420`，其他地址不在主窗口加载。未安装 URL 打开插件，前端没有直接调用 OpenAI 或读取已保存凭据的命令。Rust 后端将模型请求固定发往 OpenAI Responses API。
+两个窗口加载应用打包的本地页面，生产环境 CSP 将脚本限制在本地，样式允许本地资源和内联样式，前端连接仅允许 Tauri IPC。开发环境额外允许本地 Vite WebSocket。导航守卫只允许 Tauri 本地源和 `about:blank`，调试构建额外允许 `http://localhost:1420`。未安装 URL 打开插件，前端没有直接调用 OpenAI 或读取已保存凭据的命令。Rust 后端将模型请求固定发往 OpenAI Responses API。
 
-主窗口通过 Tauri 命令读取或保存普通设置、注册快捷键、保存或删除 Key、同步编辑版本、开始或取消优化、处理结果复制、读取捕获结果及管理历史。编辑版本接口仅传递会话标识和数字，不传递文本。前端可获取“是否配置 Key”的状态，但无法通过这些命令读取已保存的 Key。系统快捷键、窗口和托盘逻辑留在后端。权限清单位于 `src-tauri/capabilities/default.json`。当前只授予主窗口 `core:default`，自定义命令由后端显式注册。
+主窗口通过 Tauri 命令读取或保存普通设置、注册快捷键、保存或删除 Key、同步编辑版本、开始或取消优化、处理结果复制、读取捕获结果及管理历史。编辑版本接口仅传递会话标识和数字，不传递文本。前端可获取“是否配置 Key”的状态。系统快捷键、窗口和托盘逻辑留在后端。
+
+`src-tauri/capabilities/default.json` 只给主窗口授予 `core:default`，`selection.json` 只给划词浮窗授予事件监听和取消监听权限。后端再按窗口标签限制自定义命令。浮窗只能读取当前选区、调整自身、发起本次优化与手动复制，不能管理凭据、浏览历史或取消工作台请求。
 
 下表列出已注册的自定义命令和对应验证方法。
 
@@ -39,6 +43,9 @@ Promptly 使用 React、TypeScript、Tauri 2 和 Rust。界面与验收范围见
 | `copy_result`、`auto_copy` | 隔离窗口站通过模拟运行时 IPC、实际 Windows 剪贴板和实际工作进程检查成功与拒绝。自动复制使用指定隔离桌面的测试启动器。 |
 | `list_history`、`delete_history` | 按原文和正文检索本地记录，`query` 为字面关键词，`beforeId` 为上一页返回的 `next_before`。每页至多 30 条，末页游标为空。删除单条必须传正数 `id` 和 `clearAll: false`，清空全部必须明确传 `clearAll: true` 且不提供有效编号。模拟 IPC 验证查询、删除及非法参数，隔离窗口站检查复制后回写。 |
 | `save_shortcut` | 隔离真实窗口通过设置界面验证冲突、保存和重启注册。 |
+| `set_popup_enabled` | 主窗口单独保存开关，隔离桌面验证启用、关闭固定浮窗和重启恢复。 |
+| `selection_snapshot`、`fit_selection`、`selection_action` | 划词浮窗读取内存快照，按内容调整位置和大小。隔离桌面验证显隐、展开和固定。 |
+| `optimize_selection`、`copy_selection` | 浮窗仅提交选区编号、模式和请求序号。原文和历史关联由后端确定，复制时才提交编辑后的正文。隔离窗口验证手动生成及复制失败保留编辑。 |
 
 `cargo test --manifest-path src-tauri/Cargo.toml ipc_tests` 使用 Tauri 模拟运行时和项目配置，检查本地 IPC 参数、过期票据、远程来源和未注册命令。导航源判断有独立测试。模拟运行时与应用共用通用命令注册清单。依赖真实窗口运行时的快捷键设置命令由真实窗口测试覆盖。模拟运行时不会启动真实 WebView，真实窗口的导航及生命周期仍需桌面验收。
 
@@ -52,6 +59,12 @@ Promptly 使用 React、TypeScript、Tauri 2 和 Rust。界面与验收范围见
 2. 在原文框输入或粘贴文本，选择简洁或润色，按 `Ctrl+Enter`。输入法选词、按住不放和已有任务进行中不会重复发送。生成中修改右栏时，新结果先作为候选供你选择，采用候选后请手动复制。
 3. 原文改动后，旧结果会标明对应此前的原文。结果区可用 `Ctrl+Z` 撤销、`Ctrl+Y` 重做。复制仅包含正文。清空工作台需要确认，保留历史和剪贴板。取消或关闭窗口会停止本地等待，无法撤回已发送的请求。空闲时关闭窗口只会隐藏它。
 4. 使用全局快捷键前，在目标输入框选中并复制要处理的文字，再按 `Ctrl+Alt+Shift+P`。读取选区失败时可能直接发送旧剪贴板内容。结果复制后由你粘贴。新快捷键至少包含 Ctrl、Alt 或 Super 之一。仅含 Ctrl 加 A、C、V、X、Y、Z 或回车的组合保留给编辑。旧版不合规的键仍可在设置中修改，启动时不注册。
+
+### 划词浮窗
+
+在设置中单独开启「划词浮窗」。开关默认关闭，立即保存，保留其余配置草稿。开启后在其他应用拖选或双击选词，浮窗会出现在松手位置附近，不主动抢焦点。点击「简洁」或「润色」发送原文，编辑结果后手动复制。图钉可跨窗口保留当前内容，齿轮打开设置。关闭开关会收起浮窗并停止它的本地等待，全局快捷键和工作台继续可用。
+
+Rust 只在开关开启时观察鼠标按键状态，在手势起止时取点。独立进程通过 Windows UI Automation 读取选区，检查前台窗口、控件归属、密码标识、焦点和松手位置。目标不支持、超时、选区无效或已过期时静默跳过。预览不使用剪贴板，不调用模型，也不写历史。手动优化沿用已保存的模型和历史许可。
 
 ### 本地存储
 
@@ -67,7 +80,7 @@ Responses 请求使用 [Structured Outputs 的 `text.format` 格式](https://dev
 
 网络请求可读取用户已启用的 Windows 手动系统代理，也遵循进程中的 HTTP(S) 代理环境变量。应用不会更改系统代理设置。单一 HTTP 代理地址已通过独立进程、临时注册表键和本地模拟代理验证，其他格式及 PAC 自动配置尚未验证。这不能证明具体代理线路或 OpenAI API 当前可连接。
 
-全局快捷键尝试通过隔离进程读取选区。读取失败、焦点变化或目标无法确认时，使用用户预先复制的剪贴板文本作为兜底，并明确标记来源。已识别的受保护控件会阻止选区读取及剪贴板兜底，但 Windows 不保证所有应用均能被可靠识别，剪贴板也可能包含之前复制的内容。优化结果在剪贴板的序列号、所有者、格式与内容摘要均可确认且未变化时自动复制，写入会替换原内容。状态不明、格式不支持或检测到变化时保留结果并提示手动复制。Windows 剪贴板提供程序的并发行为无法完全控制，因此不能承诺检测所有变化。
+全局快捷键尝试通过隔离进程读取选区。读取失败、焦点变化或目标无法确认时，使用用户预先复制的剪贴板文本作为兜底，并明确标记来源。已识别的受保护控件会阻止选区读取及剪贴板兜底，但 Windows 不保证所有应用均能被可靠识别，剪贴板也可能包含之前复制的内容。工作台的优化结果在剪贴板的序列号、所有者、格式与内容摘要均可确认且未变化时自动复制，写入会替换原内容。状态不明、格式不支持或检测到变化时保留结果并提示手动复制。Windows 剪贴板提供程序的并发行为无法完全控制，因此不能承诺检测所有变化。
 
 ## Windows 集成验证
 
@@ -81,8 +94,10 @@ Codex 探针、快捷键、浮窗、托盘和凭据的当前观察与未验证�
 
 可运行 `./scripts/test-private-desktop-hotkey.ps1`，在不切换的测试桌面短暂验证 Windows 原生快捷键注册、冲突与释放。它不会发送按键或访问剪贴板，也不等同于实际 Tauri 应用的端到端测试。
 
-可运行 `./scripts/test-private-app-window.ps1`，在非激活测试桌面验证真实窗口、部分 WebView 与 IPC 流程。脚本使用空凭据与仅在内存中的固定假凭据，并以固定结果模拟生成，禁用测试时的托盘和真实文本采集。测试按钮使用固定原文检查采集事件到结果界面的路径。它不等同于实际快捷键、剪贴板或模型调用。测试数据保留在系统临时目录，测试范围及复用目录的方法见桌面能力验证记录。
+运行 `node scripts/test-browser-selection.mjs --release` 会短暂打开独立的 Edge 测试窗口。脚本在本地合成页面里模拟拖选，用发布版工作进程读取网页正文和多行输入框，核对空选区、密码框和鼠标位置不符时的返回值，最后关闭测试浏览器。运行期间保持测试页面在前台。
+
+运行 `./scripts/test-private-app-window.ps1`，在非激活测试桌面验证两个真实窗口、WebView 与 IPC 流程。脚本使用空凭据与仅在内存中的固定假凭据，并以固定结果模拟生成，禁用测试时的托盘和真实文本采集。测试按钮使用固定原文检查采集事件到结果界面的路径。测试数据保留在系统临时目录，复用目录的方法见桌面能力验证记录。该脚本会多次启动 `target/debug/promptly.exe`，运行时请依次执行其他会重建该文件的 Rust 测试。
 
 ## 卸载
 
-NSIS 卸载脚本提供删除应用数据的选项，默认不勾选。脚本本身没有删除 Windows 凭据的步骤。0.1.0 的安装、同版本更新和保留数据卸载曾验证设置与历史仍在。0.2.0 未执行安装和卸载。若要移除 Key，请先在应用设置中删除，或卸载后在 Windows 凭据管理器中删除 Promptly 的凭据。数据库删除不等于安全擦除。
+NSIS 卸载脚本提供删除应用数据的选项，默认不勾选。脚本本身没有删除 Windows 凭据的步骤。0.1.0 的安装、同版本更新和保留数据卸载曾验证设置与历史仍在。0.2.0 和 0.3.0 未执行安装和卸载。若要移除 Key，请先在应用设置中删除，或卸载后在 Windows 凭据管理器中删除 Promptly 的凭据。数据库删除不等于安全擦除。

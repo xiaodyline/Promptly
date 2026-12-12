@@ -159,13 +159,16 @@ export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
             : <><span>全局快捷键</span>{settings?.shortcut && <kbd>{settings.shortcut}</kbd>}</>}
         </button>
         {settings && <button onClick={onSettings}>
+          <Icon name="selection" size={16} />划词浮窗{settings.popup_enabled ? '已开启' : '已关闭'}
+        </button>}
+        {settings && <button onClick={onSettings}>
           <Icon name="history" size={16} />{settings.history_enabled ? '历史保存已开启' : '历史保存已关闭'}
         </button>}
       </div>
       <details className="privacy-note">
         <summary>
           <Icon name="lock" size={15} />
-          <span>选区不可读时使用当前剪贴板，内容可能过期，并可能立即发送到 OpenAI。取消无法撤回已发送内容。结果满足条件时会自动复制并覆盖剪贴板。</span>
+          <span>快捷键在选区不可读时使用当前剪贴板，内容可能过期，并可能立即发送到 OpenAI。取消无法撤回已发送内容。工作台结果满足条件时会自动复制并覆盖剪贴板。</span>
           <span className="more">详细说明<Icon name="arrow" size={13} /></span>
         </summary>
         <p>已识别的受保护控件不会触发读取或发送。部分控件可能无法识别。OpenAI 可能按其 API 数据政策保留部分内容。历史默认关闭。关闭窗口后应用驻留托盘。</p>

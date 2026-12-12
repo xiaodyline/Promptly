@@ -8,7 +8,7 @@ use windows::{
         Foundation::{HANDLE, HWND},
         System::{
             Com::{
-                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
                 CoUninitialize,
             },
             StationsAndDesktops::{
@@ -19,9 +19,10 @@ use windows::{
         },
         UI::{
             Accessibility::{
-                CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
+                CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
+                IUIAutomationElementArray, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
                 IUIAutomationValuePattern, TreeScope_Descendants, UIA_InvokePatternId,
-                UIA_ValuePatternId,
+                UIA_NamePropertyId, UIA_TogglePatternId, UIA_ValuePatternId,
             },
             Input::KeyboardAndMouse::{
                 MOD_ALT, MOD_CONTROL, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_F24,
@@ -74,17 +75,33 @@ pub fn run() -> Result<(), String> {
     unsafe { verify(HWND(hwnd as *mut _), pid, &desktop) }.map_err(|error| error.to_string())
 }
 
+// 每次查询只批量跨进程读取一次标签，避免窗口增多后逐元素往返挤占探针的等待时间。
+unsafe fn descendants(
+    automation: &IUIAutomation,
+    root: &IUIAutomationElement,
+) -> windows::core::Result<IUIAutomationElementArray> {
+    unsafe {
+        let cache = automation.CreateCacheRequest()?;
+        cache.AddProperty(UIA_NamePropertyId)?;
+        root.FindAllBuildCache(
+            TreeScope_Descendants,
+            &automation.CreateTrueCondition()?,
+            &cache,
+        )
+    }
+}
+
 unsafe fn find(
     automation: &IUIAutomation,
     root: &IUIAutomationElement,
     expected: &str,
 ) -> windows::core::Result<Option<IUIAutomationElement>> {
     unsafe {
-        let items = root.FindAll(TreeScope_Descendants, &automation.CreateTrueCondition()?)?;
+        let items = descendants(automation, root)?;
         for index in 0..items.Length()?.min(3000) {
             let element = items.GetElement(index)?;
             if element
-                .CurrentName()
+                .CachedName()
                 .is_ok_and(|name| name.to_string().contains(expected))
             {
                 return Ok(Some(element));
@@ -101,10 +118,10 @@ unsafe fn find_editor(
     expected: &str,
 ) -> windows::core::Result<Option<IUIAutomationValuePattern>> {
     unsafe {
-        let items = root.FindAll(TreeScope_Descendants, &automation.CreateTrueCondition()?)?;
+        let items = descendants(automation, root)?;
         for index in 0..items.Length()?.min(3000) {
             let element = items.GetElement(index)?;
-            if element.CurrentName().is_ok_and(|name| {
+            if element.CachedName().is_ok_and(|name| {
                 name == expected
                     || (expected == "API Key" && name.to_string().starts_with(expected))
             }) && let Ok(pattern) =
@@ -123,11 +140,11 @@ unsafe fn find_button(
     expected: &str,
 ) -> windows::core::Result<Option<IUIAutomationInvokePattern>> {
     unsafe {
-        let items = root.FindAll(TreeScope_Descendants, &automation.CreateTrueCondition()?)?;
+        let items = descendants(automation, root)?;
         for index in 0..items.Length()?.min(3000) {
             let element = items.GetElement(index)?;
             if element
-                .CurrentName()
+                .CachedName()
                 .is_ok_and(|name| name.to_string().contains(expected))
                 && element.CurrentIsEnabled()?.as_bool()
                 && let Ok(pattern) =
@@ -137,6 +154,160 @@ unsafe fn find_button(
             }
         }
         Ok(None)
+    }
+}
+
+/// 仅等待测试窗口中的异步状态，失败时报告所处阶段。
+fn wait_for<T>(
+    reason: &str,
+    mut probe: impl FnMut() -> windows::core::Result<Option<T>>,
+) -> windows::core::Result<T> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(value) = probe()? {
+            return Ok(value);
+        }
+        if Instant::now() >= deadline {
+            return Err(error(reason));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// WebView2 将带 aria-pressed 的按钮和 switch 暴露为 TogglePattern，不能按普通按钮查找。
+unsafe fn toggle(
+    automation: &IUIAutomation,
+    root: &IUIAutomationElement,
+    label: &str,
+) -> windows::core::Result<()> {
+    unsafe {
+        let control = wait_for(&format!("未找到开关 {label}"), || {
+            find(automation, root, label)
+        })?;
+        if let Ok(pattern) =
+            control.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+        {
+            pattern.Toggle()
+        } else {
+            // 某些版本将带状态的按钮作为普通 InvokePattern 提供。
+            control
+                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?
+                .Invoke()
+        }
+    }
+}
+
+/// 当前桌面已经校验为专属非激活桌面。额外核对窗口进程后，才允许 UIA 访问第二个 WebView。
+unsafe fn verify_popup(
+    automation: &IUIAutomation,
+    main: &IUIAutomationElement,
+    pid: u32,
+) -> windows::core::Result<()> {
+    use windows::{
+        Win32::{
+            Foundation::RECT,
+            UI::WindowsAndMessaging::{FindWindowW, GetWindowRect},
+        },
+        core::w,
+    };
+    unsafe {
+        let trigger = find_button(automation, main, "触发隔离划词")?
+            .ok_or_else(|| error("未找到合成划词入口"))?;
+        toggle(automation, main, "划词后自动显示浮窗")?;
+        wait_for("未保存划词开关", || {
+            find(automation, main, "划词浮窗已开启")
+        })?;
+        trigger.Invoke()?;
+        let hwnd = wait_for("划词浮窗未显示", || {
+            let Ok(window) = FindWindowW(None, w!("Promptly 划词浮窗")) else {
+                return Ok(None);
+            };
+            let mut actual_pid = 0;
+            GetWindowThreadProcessId(window, Some(&mut actual_pid));
+            if actual_pid != pid {
+                return Err(error("划词浮窗不属于本次测试进程"));
+            }
+            Ok(IsWindowVisible(window).as_bool().then_some(window))
+        })?;
+        let popup = automation.ElementFromHandle(hwnd)?;
+        wait_for("未看到浮窗选区", || {
+            find(automation, &popup, "浮窗专用的合成选区。")
+        })?;
+        if find_editor(automation, &popup, "优化结果")?.is_some() {
+            return Err(error("划词预览自动发起了优化"));
+        }
+        let mut initial = RECT::default();
+        GetWindowRect(hwnd, &mut initial)?;
+        find_button(automation, &popup, "润色")?
+            .ok_or_else(|| error("浮窗缺少润色按钮"))?
+            .Invoke()?;
+        let editor = wait_for("浮窗未收到模拟结果", || {
+            find_editor(automation, &popup, "优化结果")
+        })?;
+        if editor.CurrentValue()? != "模拟整理后的需求"
+            || find(automation, &popup, "测试待确认项")?.is_none()
+        {
+            return Err(error("浮窗结果或待确认项不符"));
+        }
+        wait_for("浮窗生成后未随内容展开", || {
+            let mut expanded = RECT::default();
+            GetWindowRect(hwnd, &mut expanded)?;
+            Ok((expanded.bottom - expanded.top > initial.bottom - initial.top).then_some(()))
+        })?;
+        editor.SetValue(&BSTR::from("仅在浮窗中修改的正文"))?;
+        find_button(automation, &popup, "复制")?
+            .ok_or_else(|| error("浮窗缺少复制按钮"))?
+            .Invoke()?;
+        wait_for("未看到浮窗的复制失败状态", || {
+            find(automation, &popup, "测试环境禁止复制")
+        })?;
+        if editor.CurrentValue()? != "仅在浮窗中修改的正文" {
+            return Err(error("复制失败后浮窗编辑丢失"));
+        }
+        find_button(automation, &popup, "关闭浮窗")?
+            .ok_or_else(|| error("浮窗缺少关闭按钮"))?
+            .Invoke()?;
+        wait_for("关闭后浮窗仍可见", || {
+            Ok((!IsWindowVisible(hwnd).as_bool()).then_some(()))
+        })?;
+        trigger.Invoke()?;
+        wait_for("再次划词后未恢复", || {
+            Ok(IsWindowVisible(hwnd).as_bool().then_some(()))
+        })?;
+        if find_editor(automation, &popup, "优化结果")?.is_some() {
+            return Err(error("再次划词残留旧结果"));
+        }
+        toggle(automation, &popup, "固定浮窗")?;
+        wait_for("未进入固定状态", || {
+            find(automation, &popup, "取消固定")
+        })?;
+        // 关闭开关必须连同已固定的浮窗一起收起。再次开启后应能复用该窗口，且固定状态已清除。
+        toggle(automation, main, "划词后自动显示浮窗")?;
+        wait_for("关闭划词开关未保存", || {
+            find(automation, main, "划词浮窗已关闭")
+        })?;
+        wait_for("关闭开关后固定窗口仍可见", || {
+            Ok((!IsWindowVisible(hwnd).as_bool()).then_some(()))
+        })?;
+        toggle(automation, main, "划词后自动显示浮窗")?;
+        wait_for("未重新开启划词浮窗", || {
+            find(automation, main, "划词浮窗已开启")
+        })?;
+        trigger.Invoke()?;
+        wait_for("再次开启后未出现未固定的预览", || {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return Ok(None);
+            }
+            find(automation, &popup, "固定浮窗")
+        })?;
+        find_button(automation, &popup, "关闭浮窗")?
+            .ok_or_else(|| error("浮窗未恢复关闭按钮"))?
+            .Invoke()?;
+        wait_for("再次关闭失败", || {
+            Ok((!IsWindowVisible(hwnd).as_bool()).then_some(()))
+        })?;
+        println!("真实浮窗合成选区、手动生成、展开、编辑、复制失败、固定、关停与重新开启通过");
+        Ok(())
     }
 }
 
@@ -162,10 +333,13 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
         if actual_pid != pid || String::from_utf16_lossy(&title[..length]) != "Promptly" {
             return Err(error("测试窗口不属于指定进程"));
         }
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        // UIA 子进程没有窗口消息循环，使用 MTA 并限制远程控件无响应时的等待。
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let result = (|| {
-            let automation: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            let automation: IUIAutomation2 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+            automation.SetConnectionTimeout(3000)?;
+            automation.SetTransactionTimeout(4000)?;
             println!("UIA 对象已创建");
             let root = automation.ElementFromHandle(hwnd)?;
             println!("已取得测试窗口 UIA 元素");
@@ -371,6 +545,7 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
                 std::thread::sleep(Duration::from_millis(100));
             }
             println!("合成 Key 已由测试实现接收");
+            verify_popup(&automation, &root, pid)?;
             find_button(&automation, &root, "工作台")?
                 .ok_or_else(|| error("未找到工作台入口"))?
                 .Invoke()?;

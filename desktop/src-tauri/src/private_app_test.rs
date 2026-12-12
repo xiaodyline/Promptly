@@ -209,6 +209,14 @@ pub const IPC_PROBE_JS: &str = r#"
     void window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'promptly-private-trigger', payload: null });
   };
   document.body.appendChild(trigger);
+  // 开关和图钉由探针通过 UIA 操作。此入口只替代非激活桌面上无法产生的外部选区。
+  const selection = document.createElement('button');
+  selection.textContent = '触发隔离划词';
+  selection.style.cssText = 'position:fixed;top:72px;left:0;z-index:9999';
+  selection.onclick = () => {
+    void window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'promptly-private-selection', payload: null });
+  };
+  document.body.appendChild(selection);
 })();
 "#;
 

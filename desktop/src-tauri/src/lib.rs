@@ -3,6 +3,7 @@ mod clipboard;
 mod credentials;
 mod generation;
 mod model;
+mod popup;
 #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
 mod private_app_test;
 mod shortcuts;
@@ -22,10 +23,10 @@ use tauri::{Emitter, Manager, State};
 use tauri_plugin_global_shortcut::ShortcutState;
 
 // 通用 IPC 命令由真实应用和模拟运行时共用，避免测试遗漏发布版的注册差异。
-// 快捷键命令依赖真实的 Wry 运行时，在真实窗口测试中单独验证。
+// 快捷键和划词窗口命令依赖 Wry，在真实窗口测试中单独验证。
 macro_rules! app_command_handler {
-    ($($extra:ident),* $(,)?) => {
-        tauri::generate_handler![
+    ($($extra:path),* $(,)?) => {{
+        restrict_commands(tauri::generate_handler![
             get_settings,
             save_settings,
             save_key,
@@ -41,11 +42,27 @@ macro_rules! app_command_handler {
             register_editor,
             note_editor_edit
             $(, $extra)*
-        ]
-    };
+        ])
+    }};
 }
 
-// 主窗口仅允许应用自身页面；开发构建额外允许配置的 Vite 地址。
+/// 自定义命令由应用自行区分窗口，浮窗只可操作自己的选区与显式复制。
+fn restrict_commands<R: tauri::Runtime>(
+    handler: impl Fn(tauri::ipc::Invoke<R>) -> bool,
+) -> impl Fn(tauri::ipc::Invoke<R>) -> bool {
+    move |invoke| {
+        if !popup::allows(
+            invoke.message.webview_ref().label(),
+            invoke.message.command(),
+        ) {
+            invoke.resolver.reject("此窗口无权执行该操作");
+            return true;
+        }
+        handler(invoke)
+    }
+}
+
+// 所有窗口仅允许应用自身页面，开发构建额外允许配置的 Vite 地址。
 fn allowed_navigation(url: &tauri::Url, development: bool) -> bool {
     if !url.username().is_empty() || url.password().is_some() {
         return false;
@@ -939,6 +956,7 @@ struct PublicSettings {
     settings: Settings,
     key_configured: bool,
     shortcut_error: Option<String>,
+    popup_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -962,10 +980,16 @@ struct OperationStart {
 
 /// 返回普通设置和凭据状态；绝不将已保存的 Key 交给前端。
 #[tauri::command]
-fn get_settings(state: State<'_, AppState>) -> Result<PublicSettings, String> {
+fn get_settings<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<PublicSettings, String> {
     Ok(PublicSettings {
         settings: state.store.settings()?,
         key_configured: state.credentials.read()?.is_some(),
+        popup_error: app
+            .try_state::<popup::Popup>()
+            .and_then(|popup| popup.startup_error()),
         shortcut_error: state
             .shortcut_error
             .lock()
@@ -1085,12 +1109,22 @@ async fn optimize(
     original: String,
     mode: String,
 ) -> Result<Delivered, String> {
+    generate(&state, &state.requests, ticket, original, mode).await
+}
+
+/// 两个窗口共享模型和历史规则，各自持有独立票据，浮窗关闭不会取消工作台的任务。
+async fn generate(
+    state: &AppState,
+    requests: &RequestCoordinator,
+    ticket: u64,
+    original: String,
+    mode: String,
+) -> Result<Delivered, String> {
     // 请求排队期间若已被取消，就不再读取凭据或向服务端发送文本。
-    let permit = state.requests.history_permit(ticket)?;
+    let permit = requests.history_permit(ticket)?;
     let settings = state.store.settings()?;
     let key = state.credentials.read()?.ok_or("请先配置 OpenAI API Key")?;
-    let result = state
-        .requests
+    let result = requests
         .revision
         .run(ticket, async {
             #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
@@ -1101,8 +1135,7 @@ async fn optimize(
         })
         .await?;
     // 请求返回和最终提交之间也可能发生取消，必须继续在版本锁内核对。
-    let (history_id, history_warning) = state
-        .requests
+    let (history_id, history_warning) = requests
         .revision
         .if_current(ticket, || {
             Ok(
@@ -1132,6 +1165,15 @@ async fn optimize(
 #[tauri::command]
 async fn copy_result(
     state: State<'_, AppState>,
+    text: String,
+    history_id: Option<i64>,
+) -> Result<CopyFeedback, String> {
+    copy_body(&state, text, history_id).await
+}
+
+/// 工作台和划词浮窗共用正文复制和历史回写，历史关联由各自的命令确定。
+async fn copy_body(
+    state: &AppState,
     text: String,
     history_id: Option<i64>,
 ) -> Result<CopyFeedback, String> {
@@ -1244,7 +1286,8 @@ pub fn run() {
     let builder = if testing {
         // 测试桌面校验通过后，才在本地页面加载完成时检查真实 IPC 权限。
         builder.on_page_load(|webview, payload| {
-            if payload.event() == tauri::webview::PageLoadEvent::Finished
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
                 && allowed_navigation(payload.url(), true)
             {
                 let _ = webview.eval(private_app_test::IPC_PROBE_JS);
@@ -1282,6 +1325,7 @@ pub fn run() {
                     // 在显示本应用之前记录目标，避免浮窗抢占焦点后读错控件。
                     let hwnd = capture::foreground_window();
                     let sequence = capture::clipboard_sequence();
+                    popup::dismiss(app);
                     let handle = app.clone();
                     let state = app.state::<AppState>();
                     let Ok((ticket, revision)) = state.requests.start(&state.store) else {
@@ -1320,11 +1364,15 @@ pub fn run() {
                 Store::open(&directory.join("promptly.sqlite3")).map_err(std::io::Error::other)?;
             #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
             if testing && std::env::var_os("PROMPTLY_PRIVATE_APP_RESTART").is_none() {
+                // 复用隔离目录时从关闭状态验证首次开启。重启检查仍需读取上次通过界面保存的值。
+                store
+                    .save_popup_enabled(false)
+                    .map_err(std::io::Error::other)?;
                 store
                     .save_shortcut("Ctrl+Alt+Shift+F24")
                     .map_err(std::io::Error::other)?;
             }
-            let shortcut = store.settings().map_err(std::io::Error::other)?.shortcut;
+            let settings = store.settings().map_err(std::io::Error::other)?;
             #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
             let credentials: Arc<dyn credentials::CredentialStore> = if testing {
                 Arc::new(private_app_test::TestCredentials::default())
@@ -1341,9 +1389,14 @@ pub fn run() {
                 shortcut_error: Mutex::new(None),
                 shortcut_update: Mutex::new(()),
             });
+            popup::setup(app.handle(), settings.popup_enabled, testing);
             #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
             if testing {
                 // 只在已校验的隔离窗口使用固定原文；不读取系统剪贴板或前台窗口。
+                let selection_app = app.handle().clone();
+                app.listen("promptly-private-selection", move |_| {
+                    popup::test_selection(&selection_app);
+                });
                 let handle = app.handle().clone();
                 app.listen("promptly-private-trigger", move |_| {
                     let state = handle.state::<AppState>();
@@ -1363,7 +1416,7 @@ pub fn run() {
                     }
                 });
             }
-            let registration = register_configured(app.handle(), &shortcut);
+            let registration = register_configured(app.handle(), &settings.shortcut);
             #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
             private_app_test::checkpoint(
                 &test_root,
@@ -1401,6 +1454,11 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == popup::LABEL {
+                    api.prevent_close();
+                    popup::dismiss(window.app_handle());
+                    return;
+                }
                 // 关闭仅隐藏窗口；同步取消请求以阻止迟到结果写入历史。
                 api.prevent_close();
                 let state = window.state::<AppState>();
@@ -1409,7 +1467,15 @@ pub fn run() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(app_command_handler![save_shortcut])
+        .invoke_handler(app_command_handler![
+            save_shortcut,
+            popup::set_popup_enabled,
+            popup::selection_snapshot,
+            popup::fit_selection,
+            popup::selection_action,
+            popup::optimize_selection,
+            popup::copy_selection,
+        ])
         .run(tauri::generate_context!())
         .expect("启动 Promptly 失败");
 }

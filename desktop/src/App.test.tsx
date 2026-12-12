@@ -19,7 +19,7 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve };
 }
 
-const initial = { settings: { model: 'test-model', history_enabled: false, shortcut: 'Ctrl+Alt+Shift+P' }, key_configured: true, shortcut_error: null };
+const initial = { settings: { model: 'test-model', history_enabled: false, shortcut: 'Ctrl+Alt+Shift+P', popup_enabled: false }, key_configured: true, shortcut_error: null };
 const result = (text: string) => ({ optimized_text: text, questions: [], history_id: null, history_warning: null });
 
 beforeEach(() => {
@@ -39,6 +39,34 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('设置和凭据状态', () => {
+  it('划词开关独立保存，失败不回显已开启，保留其他草稿并避免重复点击', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    const save = deferred<boolean>();
+    let attempts = 0;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'set_popup_enabled') return ++attempts === 1 ? Promise.reject('暂时无法保存') : save.promise;
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '划词浮窗已关闭' }));
+    const toggle = screen.getByRole('switch', { name: '划词后自动显示浮窗' });
+    fireEvent.change(screen.getByLabelText('模型'), { target: { value: '未保存的模型' } });
+    fireEvent.click(toggle);
+    await screen.findByText('暂时无法保存');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    expect(attempts).toBe(2);
+    expect(calls.invoke).toHaveBeenCalledWith('set_popup_enabled', { enabled: true });
+    expect(calls.invoke.mock.calls.some(([cmd]) => cmd === 'save_settings')).toBe(false);
+    await act(async () => save.resolve(true));
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByDisplayValue('未保存的模型')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '工作台' }));
+    expect(screen.getByText('划词浮窗已开启')).toBeTruthy();
+    expect(screen.getByText('test-model')).toBeTruthy();
+  });
+
   it('先编辑再读取或保存时只更新生效值，后续草稿保持不动', async () => {
     const read = deferred<typeof initial>();
     const save = deferred<typeof initial.settings>();

@@ -7,6 +7,7 @@ pub struct Settings {
     pub model: String,
     pub history_enabled: bool,
     pub shortcut: String,
+    pub popup_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,6 +110,8 @@ impl Store {
             model: get("model")?.unwrap_or_default(),
             history_enabled: get("history_enabled")?.as_deref() == Some("true"),
             shortcut: get("shortcut")?.unwrap_or_else(|| "Ctrl+Alt+Shift+P".into()),
+            // 新安装、旧版升级及未知配置都需用户主动开启，才会观察划词手势。
+            popup_enabled: get("popup_enabled")?.as_deref() == Some("true"),
         })
     }
 
@@ -136,6 +139,18 @@ impl Store {
             .map_err(|_| "无法更新历史保存状态")?;
         }
         tx.commit().map_err(|_| "无法保存设置".to_string())
+    }
+
+    /// 划词开关立即生效，独立写入以免顺带提交尚未确认的模型或历史草稿。
+    pub fn save_popup_enabled(&self, enabled: bool) -> Result<(), String> {
+        let conn = self.0.lock().map_err(|_| "设置暂时不可用")?;
+        conn.execute(
+            "INSERT INTO settings(name,value) VALUES('popup_enabled',?1)
+             ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+            [if enabled { "true" } else { "false" }],
+        )
+        .map_err(|_| "无法保存划词浮窗设置")?;
+        Ok(())
     }
 
     /// 单独持久化已成功注册的快捷键。
@@ -379,6 +394,23 @@ mod tests {
         assert_eq!(rows[1].created_at, "2026-01-01 00:00:00");
         assert_eq!(rows[0].id, 43);
         assert!(rows.iter().all(|row| row.questions.is_empty()));
+    }
+
+    #[test]
+    fn popup_is_opt_in_and_independent_of_other_settings_after_restart() {
+        let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+        store.save_user_settings("已保存模型", true).unwrap();
+        assert!(!store.settings().unwrap().popup_enabled);
+        store.save_popup_enabled(true).unwrap();
+        let reopened = Store::from_connection(store.0.into_inner().unwrap()).unwrap();
+        let settings = reopened.settings().unwrap();
+        assert!(settings.popup_enabled && settings.history_enabled);
+        assert_eq!(settings.model, "已保存模型");
+        reopened.save_user_settings("新模型", false).unwrap();
+        reopened.save_shortcut("Ctrl+F24").unwrap();
+        assert!(reopened.settings().unwrap().popup_enabled);
+        reopened.save_popup_enabled(false).unwrap();
+        assert!(!reopened.settings().unwrap().popup_enabled);
     }
 
     #[test]

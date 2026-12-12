@@ -31,9 +31,9 @@ use windows::{
                 VK_F24,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, GetWindowTextW, GetWindowThreadProcessId,
-                IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WINDOW_EX_STYLE, WM_CLOSE,
-                WS_POPUP,
+                CreateWindowExW, DestroyWindow, FindWindowW, GetWindowTextW,
+                GetWindowThreadProcessId, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+                WINDOW_EX_STYLE, WM_CLOSE, WS_POPUP,
             },
         },
     },
@@ -253,7 +253,9 @@ unsafe fn check_workspace(
         if ResumeThread(worker.thread) == u32::MAX {
             return Err("无法继续 UIA 探针".into());
         }
-        if WaitForSingleObject(worker.process, 55000) != WAIT_OBJECT_0 {
+        // 常规路径增加了第二个 WebView 的创建、两轮显隐及编辑，仍对每个阶段单独限时。
+        let deadline = if startup_conflict { 30000 } else { 90000 };
+        if WaitForSingleObject(worker.process, deadline) != WAIT_OBJECT_0 {
             let partial = std::fs::read_to_string(&log_path).unwrap_or_default();
             return Err(format!("UIA 探针超时：{}", partial.trim()));
         }
@@ -515,6 +517,15 @@ unsafe fn run_on_desktop(
         }
         println!("真实 Tauri 窗口可见，快捷键注册成功（测试时禁用托盘和采集）");
         if restart {
+            // 开关保存为开启时，下一次启动应准备好第二个窗口，未划词前保持隐藏。
+            let popup = FindWindowW(None, w!("Promptly 划词浮窗"))
+                .map_err(|_| error("重启后没有恢复已开启的划词浮窗"))?;
+            let mut popup_pid = 0;
+            GetWindowThreadProcessId(popup, Some(&mut popup_pid));
+            if popup_pid != process.dwProcessId || IsWindowVisible(popup).as_bool() {
+                return Err(error("重启后的划词窗口归属错误或在无选区时可见"));
+            }
+            println!("重启已恢复划词开关，浮窗在无选区时保持隐藏");
             // 应用重启后必须重新持有上次通过界面保存的 F23。
             match RegisterHotKey(Some(probe.0), 0x5a10, modifiers, u32::from(VK_F23.0)) {
                 Err(error) if error.code().0 as u32 & 0xffff == 1409 => (),

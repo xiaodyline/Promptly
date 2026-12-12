@@ -2,8 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useRef, useState } from 'react';
 import { message, type Feedback, type PublicSettings, type Settings } from './domain';
 
-type Write = 'settings' | 'shortcut' | 'saveKey' | 'deleteKey';
-const empty: Settings = { model: '', shortcut: '', history_enabled: false };
+type Write = 'settings' | 'shortcut' | 'popup' | 'saveKey' | 'deleteKey';
+const empty: Settings = { model: '', shortcut: '', history_enabled: false, popup_enabled: false };
 
 /** 分开管理落盘配置和本次草稿。工作台仅使用已确认的值，未保存的 Key 不进入普通配置。 */
 export function useSettings() {
@@ -12,6 +12,7 @@ export function useSettings() {
   const [keyInput, setKeyInput] = useState('');
   const [keyConfigured, setKeyConfigured] = useState<boolean | null>(null);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [popupError, setPopupError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState<Write | null>(null);
@@ -28,6 +29,7 @@ export function useSettings() {
       setSaved(data.settings);
       if (version === credentialVersion.current) setKeyConfigured(data.key_configured);
       setShortcutError(data.shortcut_error);
+      setPopupError(data.popup_error);
     }).catch((error) => { if (!disposed) setLoadError(message(error)); });
     return () => { disposed = true; };
   }, [attempt]);
@@ -79,6 +81,16 @@ export function useSettings() {
     }, '设置已保存。');
   }
 
+  /** 开关单独立即保存，成功后才更新显示。失败时仍可重试，保留其他设置的草稿。 */
+  function setPopupEnabled(enabled: boolean) {
+    if (!saved) return;
+    return write('popup', async () => {
+      const value = await invoke<boolean>('set_popup_enabled', { enabled });
+      setSaved((current) => current && { ...current, popup_enabled: value });
+      setPopupError(null);
+    }, enabled ? '划词浮窗已开启。' : '划词浮窗已关闭。');
+  }
+
   function saveShortcut() {
     if (!saved || !draft.shortcut.trim()) return;
     return write('shortcut', async () => {
@@ -126,9 +138,9 @@ export function useSettings() {
   const ready = !!(saved?.model.trim() && keyConfigured);
 
   return {
-    saved, draft, edit, dirty, shortcutDirty, saving, feedback, shortcutError, loadError,
+    saved, draft, edit, dirty, shortcutDirty, saving, feedback, shortcutError, popupError, loadError,
     retry, connection, ready, keyConfigured, keyInput, setKeyInput,
-    saveSettings, saveShortcut, saveKey, deleteKey, dismissNotice: () => setFeedback(null),
+    saveSettings, saveShortcut, setPopupEnabled, saveKey, deleteKey, dismissNotice: () => setFeedback(null),
   };
 }
 

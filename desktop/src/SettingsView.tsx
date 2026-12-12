@@ -2,7 +2,7 @@ import { Icon } from './Icon';
 import type { Ask } from './ConfirmDialog';
 import type { SettingsState } from './useSettings';
 
-/** 管理连接、保存策略和快捷键，三组操作分别提交，密码只接受新输入。 */
+/** 管理连接、保存策略、划词浮窗与快捷键，各组操作分别提交，密码只接受新输入。 */
 export function SettingsView({ state, ask }: { state: SettingsState; ask: Ask }) {
   const { saved, draft, saving, keyConfigured, keyInput, edit, dirty, shortcutDirty } = state;
   const unavailable = !saved || !!saving;
@@ -49,6 +49,21 @@ export function SettingsView({ state, ask }: { state: SettingsState; ask: Ask })
       </form>
     </section>
     <div className="settings-side">
+      <section className="panel popup-setting">
+        <div>
+          <h2><Icon name="selection" />划词浮窗</h2>
+          <button role="switch" aria-label="划词后自动显示浮窗" aria-describedby="popup-hint"
+            aria-checked={!!saved?.popup_enabled} disabled={unavailable}
+            onClick={() => void state.setPopupEnabled(!saved?.popup_enabled)}>
+            <span>{saving === 'popup' ? '保存中…' : !saved ? '未读取' : saved.popup_enabled ? '已开启' : '已关闭'}</span>
+            <span className="switch-track" />
+          </button>
+        </div>
+        <p id="popup-hint">在支持读取选区的应用中拖选或双击文字，自动显示预览。点击「简洁」或「润色」后才发送到 OpenAI。</p>
+        {state.popupError && <p className="field-error">{state.popupError}
+          <button className="text-button" disabled={unavailable} onClick={() => void state.setPopupEnabled(true)}>重试</button>
+        </p>}
+      </section>
       <section className="panel settings">
         <h2><Icon name="keyboard" />全局快捷键</h2>
         <form onSubmit={(event) => { event.preventDefault(); void state.saveShortcut(); }}>
@@ -65,7 +80,7 @@ export function SettingsView({ state, ask }: { state: SettingsState; ask: Ask })
       <section className="panel local-guide">
         <h2><Icon name="lock" />发送与复制</h2>
         <p>快捷键优先读取选区。读取失败时可能立即将旧剪贴板内容发送到 OpenAI，已识别的受保护控件除外。</p>
-        <p>取消无法撤回已发送的内容。检测到剪贴板未变化时会自动复制结果，粘贴由你完成。</p>
+        <p>划词浮窗读不到选区时不弹出，结果需手动复制。工作台在剪贴板未变化时尝试自动复制。取消无法撤回已发送的内容。</p>
       </section>
     </div>
   </div>;
