@@ -41,6 +41,19 @@
 
 剪贴板、记事本和真实窗口脚本的成功复测均报告交互剪贴板序列号前后一致。未读取交互剪贴板内容。
 
+## 发布包
+
+使用 [构建说明](../README.md) 中的两条 Tauri 命令先生成 Windows x64 程序，再打包为未签名的 NSIS 安装程序。两者的产品版本和文件版本均为 0.2.0。产物位于本地 `src-tauri/target/release`，不随 Git 提交。
+
+| 本次构建产物 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `promptly.exe` | 8,314,880 | `1448C000DE05C7C255A748B78847B408FE51891931E4CAFCB5F4C19A4C91E38E` |
+| `bundle/nsis/Promptly_0.2.0_x64-setup.exe` | 3,060,300 | `C9E3A2978E505D6B84B540463D3B9745D4DE3BB77072601E0FFABA7DECF7DB0A` |
+
+- `./scripts/verify-windows-package.ps1` 检查版本、x64 图形程序类型和压缩内容。7-Zip 21.07 流式读取的包内程序与发布程序 SHA-256 相同。7-Zip 将部分 NSIS 指令标为 `BadCmd=13`，本次没有运行安装脚本。
+- `./scripts/test-private-desktop-hotkey.ps1 -FocusProbe` 先验证会拒绝旧版 0.1.0，再用新建的 0.2.0 程序复测。隔离控件获得线程焦点但未成为前台窗口，选区工作进程返回 `unavailable` 且未返回文本。
+- 直接调用发布版工作进程，空目标句柄和无效剪贴板命令分别返回 `unavailable` 和 `error`，均不返回文本。
+
 ## 验证边界
 
 - 本轮未使用个人 API Key，未调用真实 OpenAI 接口。模拟响应验证请求流程，不能据此评估模型的改写质量。

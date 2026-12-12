@@ -16,6 +16,8 @@ Promptly 使用 React、TypeScript、Tauri 2 和 Rust。界面与验收范围见
 | Rust 格式和测试 | `cargo fmt --manifest-path src-tauri/Cargo.toml --check` 和 `cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets` |
 | 生成 Windows 可执行文件 | `npm run tauri build -- --no-bundle` |
 | 将刚构建的程序打成未签名的 NSIS 安装包 | `npm run tauri -- bundle --bundles nsis --ci --no-sign --no-binary-patching` |
+| 使用 PowerShell 7 和 7-Zip 核对安装包版本、架构和内含程序 SHA-256 | `./scripts/verify-windows-package.ps1` |
+| 用当前发布程序验证非前台目标会被拒绝 | `./scripts/test-private-desktop-hotkey.ps1 -FocusProbe` |
 
 `npm run build` 先检查版本和类型，再用 Vite 生成 `dist`。单独运行 `npm run dev` 仅启动 Vite，桌面 IPC 需要 Tauri。前端的 `useEditorBridge` 接收窗口与采集事件，`useWorkspace` 协调请求和编辑，`useSettings`、`useHistory` 分别负责设置和历史。全局快捷键由 Rust 后端注册。
 
