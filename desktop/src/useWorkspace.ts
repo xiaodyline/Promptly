@@ -238,12 +238,39 @@ export function useWorkspace(onReveal: () => void, onHide: () => void) {
     setNotice(candidate.result.history_warning ?? '');
   }
 
+  /** 用户确认后只重置当前工作台。两个编辑版本同时前进，旧采集和撤销不能带回正文。 */
+  function reset() {
+    if (busy || copying) return;
+    requestVersion.current++;
+    invalidateCopy();
+    resetResultHistory();
+    editVersion.current++;
+    markOriginalEdit();
+    setOriginal('');
+    setSource('手动输入');
+    resultRef.current = '';
+    setResult('');
+    setResultOriginal(null);
+    setResultMode(null);
+    setHistoryId(null);
+    setCandidate(null);
+    setQuestions([]);
+    setNotice('');
+  }
+
+  function submit() {
+    // 事件可能在 React 刷新按钮状态前连发，票据引用同步去重。
+    if (busy || !original.trim() || pendingBegin.current !== null || activeTicket.current !== null) return;
+    return optimize(original, mode);
+  }
+
   const stale = resultOriginal !== null && resultOriginal !== original;
+  const canReset = !busy && !copying && !!(original || result || resultMode || candidate || undoAvailable || redoAvailable);
   return {
     original, source, result, stale, questions, mode, resultMode, candidate,
     undoAvailable, redoAvailable, busy, copying, autoCopying, copied, feedback, setNotice,
     editOriginal, editResult, moveResultHistory, chooseCandidate, openHistory,
-    setMode, cancel, copy, submit: () => optimize(original, mode),
+    setMode, cancel, copy, submit, canReset, reset,
   };
 }
 

@@ -2,6 +2,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 
+// jsdom 未提供原生模态行为，仅模拟开关属性；焦点限制与恢复另在浏览器中验证。
+if (typeof HTMLDialogElement.prototype.showModal !== 'function') {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+}
+
 const calls = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: calls.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: calls.listen }));
@@ -33,6 +39,66 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('优化工作区', () => {
+  it('仅空闲时的原文区 Ctrl+Enter 可提交，换行、中文输入法和重复按键不提交', async () => {
+    const pending = deferred<ReturnType<typeof result>>();
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => command === 'optimize' ? pending.promise : fallback(command));
+    render(<App />);
+    const input = screen.getByLabelText('原始需求');
+    const chord = { key: 'Enter', ctrlKey: true };
+    fireEvent.keyDown(input, chord);
+    fireEvent.change(input, { target: { value: '需要保留的输入' } });
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true);
+    fireEvent.keyDown(input, { ...chord, isComposing: true });
+    fireEvent.keyDown(input, { ...chord, keyCode: 229 });
+    fireEvent.keyDown(input, { ...chord, repeat: true });
+    fireEvent.keyDown(screen.getByLabelText('优化结果'), chord);
+    expect(calls.invoke.mock.calls.some(([command]) => command === 'begin_operation')).toBe(false);
+    fireEvent.keyDown(input, chord);
+    fireEvent.keyDown(input, chord);
+    await waitFor(() => expect(calls.invoke).toHaveBeenCalledWith('optimize', { ticket: 1, original: '需要保留的输入', mode: 'polish' }));
+    expect(calls.invoke.mock.calls.filter(([command]) => command === 'begin_operation')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '清空工作台' }).hasAttribute('disabled')).toBe(true);
+    await act(async () => pending.resolve(result('已完成')));
+  });
+
+  it('清空确认可取消，确认后编辑、问题、复制和历史关联均清空，保留持久数据', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'optimize') return Promise.resolve({ ...result('正文'), questions: ['还有问题？'], history_id: 12 });
+      if (command === 'auto_copy') return Promise.resolve('copied');
+      if (command === 'copy_result') return Promise.resolve({ history_warning: null });
+      return fallback(command);
+    });
+    render(<App />);
+    const clear = screen.getByRole('button', { name: '清空工作台' });
+    const input = screen.getByLabelText('原始需求') as HTMLTextAreaElement;
+    const output = screen.getByLabelText('优化结果') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '原文' } });
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    await screen.findByRole('button', { name: '已复制' });
+    fireEvent.click(clear);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '取消' }));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(output.value).toBe('正文');
+    fireEvent.change(output, { target: { value: '正文修改' } });
+    fireEvent.click(clear);
+    fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
+    expect(input.value).toBe('');
+    expect(output.value).toBe('');
+    expect(document.activeElement).toBe(input);
+    expect(screen.queryByText('还有问题？')).toBeNull();
+    expect(screen.getByRole('button', { name: '撤销' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.keyDown(output, { key: 'z', ctrlKey: true });
+    expect(output.value).toBe('');
+    expect(calls.invoke.mock.calls.some(([name]) => ['delete_history','copy_result'].includes(name))).toBe(false);
+    fireEvent.change(output, { target: { value: '独立编辑' } });
+    fireEvent.click(screen.getByRole('button', { name: '复制' }));
+    await screen.findByRole('button', { name: '已复制' });
+    expect(calls.invoke).toHaveBeenCalledWith('copy_result', { text: '独立编辑', historyId: null });
+  });
+
   it('改写原文后区分旧结果，失败仍允许查看，恢复原文后解除标记', async () => {
     const fallback = calls.invoke.getMockImplementation()!;
     let attempts = 0;

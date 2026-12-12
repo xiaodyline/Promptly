@@ -1,4 +1,5 @@
-import type { KeyboardEvent } from 'react';
+import { useRef, type KeyboardEvent } from 'react';
+import type { Ask } from './ConfirmDialog';
 import { modeLabel, type Settings } from './domain';
 import type { WorkspaceState } from './useWorkspace';
 
@@ -31,8 +32,26 @@ function CandidatePreview({ state }: { state: WorkspaceState }) {
 }
 
 /** 展示一次优化所涉及的原文、编辑结果和交付选择。 */
-export function Workspace({ state, settings }: { state: WorkspaceState; settings: Settings }) {
+export function Workspace({ state, settings, ask }: { state: WorkspaceState; settings: Settings; ask: Ask }) {
+  const input = useRef<HTMLTextAreaElement>(null);
   const { mode, original, source, result, resultMode, questions, busy, copying, copied, autoCopying, stale } = state;
+
+  function handleOriginalKey(event: KeyboardEvent<HTMLTextAreaElement>) {
+    // 中文输入法确认候选时也可能产生 Enter，不得将未确认的输入发送给模型。
+    if (event.key !== 'Enter' || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey ||
+        event.nativeEvent.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat) void state.submit();
+  }
+
+  function askReset() {
+    ask({
+      title: '清空当前工作台？',
+      detail: '将清除原文、结果和本次编辑，无法撤销。已保存的历史和剪贴板内容会保留。',
+      action: '确认清空',
+      onConfirm: () => { state.reset(); input.current?.focus(); },
+    });
+  }
 
   function handleResultKey(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
@@ -58,7 +77,8 @@ export function Workspace({ state, settings }: { state: WorkspaceState; settings
           <div><strong>原始需求</strong><span>来源：{source}</span></div>
           <span>{original.length} 字</span>
         </div>
-        <textarea aria-label="原始需求" value={original} readOnly={busy}
+        <textarea ref={input} aria-label="原始需求" value={original} readOnly={busy}
+          onKeyDown={handleOriginalKey} aria-keyshortcuts="Control+Enter"
           onChange={(event) => state.editOriginal(event.target.value)}
           placeholder="输入或粘贴需要优化的文字" />
       </section>
@@ -84,8 +104,9 @@ export function Workspace({ state, settings }: { state: WorkspaceState; settings
     <div className="action-row">
       <p>{mode === 'concise' ? '删去冗余，尽量保持原有信息。' : '修正表达和明显错字，不擅自决定需求。'}</p>
       <div>
+        <button className="text-button" disabled={!state.canReset} onClick={askReset}>清空工作台</button>
         {busy && <button className="secondary" onClick={state.cancel}>取消</button>}
-        <button className="primary" disabled={busy || !original.trim()} onClick={state.submit}>
+        <button className="primary" disabled={busy || !original.trim()} onClick={state.submit} title="Ctrl+Enter">
           {busy ? '正在优化…' : resultMode && !stale ? '重新生成' : '开始优化'} <span aria-hidden>→</span>
         </button>
       </div>
