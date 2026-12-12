@@ -15,7 +15,8 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
   const [resultMode, setResultMode] = useState<Mode | null>(null);
   const [historyId, setHistoryId] = useState<number | null>(null);
   const [candidate, setCandidate] = useState<Candidate | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<'idle' | 'generating' | 'canceling' | 'opening'>('idle');
+  const busy = phase !== 'idle';
   const [copied, setCopied] = useState(false);
   const [copying, setCopying] = useState(false);
   const [autoCopying, setAutoCopying] = useState(false);
@@ -30,13 +31,13 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
     editVersion, originalEditVersion, editorSession, markOriginalEdit, markResultEdit,
   } = useEditorBridge({
     onCapture: (captured, edit) => { void optimize(captured.text, mode, captured, edit); },
-    onInterrupt: () => { invalidateCopy(); setBusy(false); setAutoCopying(false); },
+    onInterrupt: () => { invalidateCopy(); setPhase('idle'); setAutoCopying(false); },
     onHide: () => {
       onHide();
       if (busy) {
-        setBusy(false);
+        setPhase('idle');
         setAutoCopying(false);
-        setNotice('已取消，已发送的请求无法撤回。');
+        if (phase !== 'opening' && !autoCopying) setNotice('已取消，已发送的请求无法撤回。');
       }
       // 空闲时关闭只是隐藏窗口，不应制造取消警告或留下过期的复制进度。
       if (copying) invalidateCopy();
@@ -78,7 +79,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
       ? -1 : capture && Number.isSafeInteger(baselineResult) ? baselineResult! : editVersion.current;
     const snapshot = input;
     invalidateCopy();
-    setBusy(true); setAutoCopying(false); setNotice(''); setCandidate(null);
+    setPhase('generating'); setAutoCopying(false); setNotice(''); setCandidate(null);
     try {
       const start = await invoke<OperationStart>('begin_operation', { fromCapture: !!capture, clipboardMarker: capture?.clipboard_marker ?? null, captureTicket: capture?.ticket ?? null });
       if (request !== requestVersion.current) return;
@@ -99,7 +100,8 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
       if (request !== requestVersion.current) return;
       if (edit !== editVersion.current) {
         setCandidate({ result: value, mode: chosen, original: snapshot });
-        setNotice('已保留你的编辑，可在下方比较新结果。');
+        // 候选本身提供选择和提示，避免重复横幅把选择按钮推到可见区域之外。
+        setNotice('');
       } else {
         applyResult(value, chosen, snapshot);
         await autoCopy(start, value, request);
@@ -107,7 +109,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
     } catch (error) {
       if (request === requestVersion.current) setNotice(message(error), 'error');
     } finally {
-      if (request === requestVersion.current) { pendingBegin.current = null; activeTicket.current = null; setBusy(false); }
+      if (request === requestVersion.current) { pendingBegin.current = null; activeTicket.current = null; setPhase('idle'); }
     }
   }
 
@@ -182,10 +184,10 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
     invalidateCopy();
     const version = ++requestVersion.current;
     activeTicket.current = null; pendingBegin.current = null;
-    setBusy(true);
+    setPhase('canceling');
     try { await invoke('cancel_operation'); if (version === requestVersion.current) setNotice('已取消，已发送的请求无法撤回。'); }
     catch (error) { if (version === requestVersion.current) setNotice(message(error), 'error'); }
-    finally { if (version === requestVersion.current) { setAutoCopying(false); setBusy(false); } }
+    finally { if (version === requestVersion.current) { setAutoCopying(false); setPhase('idle'); } }
   }
 
   async function copy() {
@@ -221,7 +223,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
     activeTicket.current = null; pendingBegin.current = null;
     editVersion.current++;
     markOriginalEdit();
-    setBusy(true); setCandidate(null); setNotice('');
+    setPhase('opening'); setAutoCopying(false); setCandidate(null); setNotice('');
     setOriginal(item.original); setResultOriginal(item.original);
     resetResultHistory(); resultRef.current = item.result;
     setSource('历史记录'); setResult(item.result); setResultMode(item.mode);
@@ -229,7 +231,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
     setHistoryId(item.id); setQuestions(item.questions ?? []); onReveal();
     try { await invoke('cancel_operation'); }
     catch (error) { if (version === requestVersion.current) setNotice(message(error)); }
-    finally { if (version === requestVersion.current) { setAutoCopying(false); setBusy(false); } }
+    finally { if (version === requestVersion.current) { setAutoCopying(false); setPhase('idle'); } }
   }
 
 
@@ -237,7 +239,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
     if (!candidate) return;
     if (useNew) applyResult(candidate.result, candidate.mode, candidate.original);
     setCandidate(null);
-    setNotice(candidate.result.history_warning ?? '');
+    setNotice(candidate.result.history_warning ?? '', 'warning');
   }
 
   /** 删除历史不清空当前编辑，但不再让后续复制尝试写回已删除的记录。 */
@@ -279,7 +281,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
   const canReset = !busy && !copying && !!(original || result || resultMode || candidate || undoAvailable || redoAvailable);
   return {
     original, source, result, stale, questions, mode, resultMode, candidate,
-    undoAvailable, redoAvailable, busy, copying, autoCopying, copied, feedback, setNotice,
+    undoAvailable, redoAvailable, busy, phase, copying, autoCopying, copied, feedback, setNotice,
     editOriginal, editResult, moveResultHistory, chooseCandidate, openHistory,
     setMode, cancel, copy, submit, canReset, reset, detachHistory,
   };

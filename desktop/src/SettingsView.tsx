@@ -1,3 +1,4 @@
+import { Icon } from './Icon';
 import type { Ask } from './ConfirmDialog';
 import type { SettingsState } from './useSettings';
 
@@ -18,7 +19,7 @@ export function SettingsView({ state, ask }: { state: SettingsState; ask: Ask })
 
   return <div className="settings-grid">
     <section className="panel settings">
-      <h2>OpenAI 连接</h2>
+      <h2><Icon name="key" />OpenAI 连接</h2>
       <form onSubmit={(event) => { event.preventDefault(); void state.saveKey(); }}>
         <label htmlFor="key">API Key <span>{keyStatus}</span></label>
         <input id="key" aria-label="API Key" type="password" value={keyInput}
@@ -49,7 +50,7 @@ export function SettingsView({ state, ask }: { state: SettingsState; ask: Ask })
     </section>
     <div className="settings-side">
       <section className="panel settings">
-        <h2>全局快捷键</h2>
+        <h2><Icon name="keyboard" />全局快捷键</h2>
         <form onSubmit={(event) => { event.preventDefault(); void state.saveShortcut(); }}>
           <label htmlFor="shortcut">快捷键 {shortcutDirty && <span>快捷键未保存</span>}</label>
           <input id="shortcut" aria-label="快捷键" value={draft.shortcut} placeholder="Ctrl+Alt+Shift+P"
@@ -62,7 +63,7 @@ export function SettingsView({ state, ask }: { state: SettingsState; ask: Ask })
         </form>
       </section>
       <section className="panel local-guide">
-        <h2>发送与复制</h2>
+        <h2><Icon name="lock" />发送与复制</h2>
         <p>快捷键优先读取选区。读取失败时可能立即将旧剪贴板内容发送到 OpenAI，已识别的受保护控件除外。</p>
         <p>取消无法撤回已发送的内容。检测到剪贴板未变化时会自动复制结果，粘贴由你完成。</p>
       </section>

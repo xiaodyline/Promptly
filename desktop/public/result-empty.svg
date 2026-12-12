@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="172" height="132" viewBox="0 0 172 132" fill="none">
+  <defs>
+    <linearGradient id="sheet" x1="51" y1="16" x2="107" y2="113" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#f2f0ff"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="103" x2="141" y1="61" y2="108" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ad9bff"/><stop offset="1" stop-color="#6953e6"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="83" cy="116" rx="53" ry="6" fill="#f2f0fe"/>
+  <circle cx="84" cy="67" r="57" fill="#f6f5ff"/>
+  <g transform="rotate(-10 83 67)">
+    <rect x="46" y="23" width="69" height="85" rx="11" fill="#ddd8fc" stroke="#c6bdfa" stroke-width="1.5"/>
+  </g>
+  <g transform="rotate(7 83 65)">
+    <rect x="52" y="18" width="68" height="88" rx="10" stroke="#bbb1f5" stroke-width="1.6" fill="url(#sheet)"/>
+    <path d="M67 38H86" stroke="#9585ef" stroke-width="6" stroke-linecap="round"/>
+    <path d="M67 53H105M67 64H100M67 75H86" stroke="#d1cafb" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <path d="M118 58c4 20 8 24 26 28-18 4-22 8-26 27-4-19-8-23-27-27 19-4 23-8 27-28Z" fill="url(#glow)" stroke="#fff" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M138 29c1.5 9 4 11.5 13 13-9 2-11.5 4-13 13-2-9-4-11-13-13 9-1.5 11-4 13-13Z" fill="#9c8af6"/>
+  <path d="M28 48c1 6 3 8 9 9-6 1-8 3-9 9-1-6-3-8-9-9 6-1 8-3 9-9Z" fill="#b3a7fc"/>
+  <circle cx="34" cy="86" r="2.5" fill="#d4ccff"/>
+  <circle cx="104" cy="10" r="2.5" fill="#dbd6ff"/>
+</svg>

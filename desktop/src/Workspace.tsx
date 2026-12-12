@@ -1,4 +1,5 @@
 import { useRef, type KeyboardEvent } from 'react';
+import { Icon } from './Icon';
 import type { Ask } from './ConfirmDialog';
 import { modeLabel, type Settings } from './domain';
 import type { WorkspaceState } from './useWorkspace';
@@ -16,23 +17,30 @@ function Questions({ items }: { items: string[] }) {
 function CandidatePreview({ state }: { state: WorkspaceState }) {
   const { candidate, chooseCandidate } = state;
   if (!candidate) return null;
-  return <section className="candidate" aria-label="新结果预览">
+  return <section className="candidate" aria-label="新结果预览" aria-live="polite">
     <div className="candidate-content">
       <strong>新结果 · {modeLabel(candidate.mode)}</strong>
+      <span className="candidate-hint">你的编辑已保留</span>
       {candidate.original !== state.original && <p>此候选对应此前原文</p>}
       <div className="preview-body" tabIndex={0}>{candidate.result.optimized_text}</div>
       <Questions items={candidate.result.questions} />
       {candidate.result.history_warning && <p>{candidate.result.history_warning}</p>}
     </div>
     <div className="inline-actions">
-      <button onClick={() => chooseCandidate(false)}>保留现有编辑</button>
-      <button onClick={() => chooseCandidate(true)}>使用新结果</button>
+      <button className="secondary" onClick={() => chooseCandidate(false)}>保留现有编辑</button>
+      <button className="primary" onClick={() => chooseCandidate(true)}>使用新结果</button>
     </div>
   </section>;
 }
 
 /** 展示一次优化所涉及的原文、编辑结果和交付选择。 */
-export function Workspace({ state, settings, shortcutError, ask }: { state: WorkspaceState; settings: Settings | null; shortcutError: string | null; ask: Ask }) {
+export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
+  state: WorkspaceState;
+  settings: Settings | null;
+  shortcutError: string | null;
+  ask: Ask;
+  onSettings: () => void;
+}) {
   const input = useRef<HTMLTextAreaElement>(null);
   const { mode, original, source, result, resultMode, questions, busy, copying, copied, autoCopying, stale } = state;
 
@@ -62,56 +70,106 @@ export function Workspace({ state, settings, shortcutError, ask }: { state: Work
     }
   }
 
+  const repeat = !!resultMode && !stale;
+  const inProgress = copying || autoCopying;
+  const label = {
+    idle: repeat ? '重新生成' : '开始优化',
+    opening: '切换记录中…',
+    canceling: '正在取消…',
+    generating: autoCopying ? '已生成' : '正在优化…',
+  }[state.phase];
+  const canCancel = state.phase === 'generating' && !autoCopying;
+
   return <>
-    <div className="mode-row">
-      <div><strong>优化方式</strong><p>选择适合当前内容的处理方式</p></div>
+    <div className="workspace-toolbar">
+      <h1>提示词优化</h1>
       <div className="segmented" role="group" aria-label="优化方式">
         {(['concise', 'polish'] as const).map((choice) =>
           <button key={choice} className={mode === choice ? 'selected' : ''}
-            aria-pressed={mode === choice} onClick={() => state.setMode(choice)}>{modeLabel(choice)}</button>)}
+            aria-pressed={mode === choice} onClick={() => state.setMode(choice)}>
+            <Icon name={choice} size={16} />{modeLabel(choice)}
+          </button>)}
       </div>
+      <p className="mode-description">{mode === 'concise' ? '删去冗余，保留关键信息' : '修正错字，让表达更清晰'}</p>
+      <button className="reset-button" disabled={!state.canReset} onClick={askReset}>
+        <Icon name="reset" size={16} />清空工作台
+      </button>
     </div>
     <div className="editor-grid">
-      <section className="editor-card">
+      <section className="editor-card original-card">
         <div className="card-title">
-          <div><strong>原始需求</strong><span>来源：{source}</span></div>
-          <span>{original.length} 字</span>
+          <h2><Icon name="original" />原始需求</h2>
+          <span className="source">来源：{source}</span>
         </div>
-        <textarea ref={input} aria-label="原始需求" value={original} readOnly={busy}
-          onKeyDown={handleOriginalKey} aria-keyshortcuts="Control+Enter"
-          onChange={(event) => state.editOriginal(event.target.value)}
-          placeholder="输入或粘贴需要优化的文字" />
-      </section>
-      <section className="editor-card">
-        <div className="card-title">
-          <div><strong>优化结果</strong><span>{resultMode ? `由${modeLabel(resultMode)}模式生成` : '生成后可继续编辑'}</span></div>
-          <div>
-            <button className="text-button" disabled={!state.undoAvailable || autoCopying} onClick={() => state.moveResultHistory('undo')}>撤销</button>
-            <button className="text-button" disabled={!state.redoAvailable || autoCopying} onClick={() => state.moveResultHistory('redo')}>重做</button>
-            <button className="text-button" disabled={!result.trim() || copying || autoCopying} onClick={state.copy}>
-              {copying || autoCopying ? '复制中…' : copied ? '已复制' : '复制'}
+        <div className="editing-area">
+          <textarea ref={input} aria-label="原始需求" value={original} readOnly={busy}
+            onKeyDown={handleOriginalKey} aria-keyshortcuts="Control+Enter"
+            onChange={(event) => state.editOriginal(event.target.value)}
+            placeholder="输入或粘贴需要优化的文字…" />
+        </div>
+        <div className="editor-tools">
+          <span className="count">{original.length.toLocaleString()} 字</span>
+          <div className="inline-actions">
+            {canCancel && <button className="secondary cancel" onClick={state.cancel}>取消</button>}
+            <button className="primary generate" disabled={busy || !original.trim()} onClick={state.submit} title="Ctrl+Enter">
+              <Icon name={busy ? 'loader' : repeat ? 'refresh' : 'spark'} size={17} />{label}
+              {!busy && <span className="key-tip" aria-hidden>Ctrl <Icon name="enter" size={14} /></span>}
             </button>
           </div>
         </div>
-        {stale && <div className="stale-note">原文已修改，当前结果对应此前的原文。</div>}
-        <textarea aria-label="优化结果" value={result} readOnly={autoCopying}
-          onChange={(event) => state.editResult(event.target.value)} onKeyDown={handleResultKey}
-          placeholder="优化结果将在这里显示" />
+      </section>
+      <section className="editor-card result-card">
+        <div className="card-title">
+          <h2><Icon name="spark" />优化结果</h2>
+          {resultMode && <span>由{modeLabel(resultMode)}模式生成</span>}
+        </div>
+        {stale && <div className="stale-note"><Icon name="info" size={16} />原文已修改，当前结果对应此前的原文。</div>}
+        <div className="editing-area">
+          <textarea aria-label="优化结果" value={result} readOnly={autoCopying}
+            onChange={(event) => state.editResult(event.target.value)} onKeyDown={handleResultKey} />
+          {!result && <div className="result-placeholder" aria-hidden>
+            {busy ? <Icon name="loader" size={32} /> : <img src="/result-empty.svg" alt="" />}
+            <strong>{busy ? label : '优化结果将在这里显示'}</strong>
+            {canCancel && <span>可随时取消本次请求</span>}
+            {!busy && <span>生成后可直接编辑和复制</span>}
+          </div>}
+        </div>
         <Questions items={questions} />
+        <div className="editor-tools">
+          <div className="edit-actions">
+            <button className="undo" aria-label="撤销" title="撤销 (Ctrl+Z)" disabled={!state.undoAvailable || autoCopying}
+              onClick={() => state.moveResultHistory('undo')}><Icon name="undo" /></button>
+            <button className="undo" aria-label="重做" title="重做 (Ctrl+Y)" disabled={!state.redoAvailable || autoCopying}
+              onClick={() => state.moveResultHistory('redo')}><Icon name="redo" /></button>
+            <span className="count">{result.length.toLocaleString()} 字</span>
+          </div>
+          <button className={copied ? 'copy-button copied' : 'copy-button'} disabled={!result.trim() || inProgress} onClick={state.copy}>
+            <Icon name={inProgress ? 'loader' : copied ? 'check' : 'copy'} size={16} />
+            {inProgress ? '复制中…' : copied ? '已复制' : '复制'}
+          </button>
+        </div>
       </section>
     </div>
     <CandidatePreview state={state} />
-    <div className="action-row">
-      <p>{mode === 'concise' ? '删去冗余，尽量保持原有信息。' : '修正表达和明显错字，不擅自决定需求。'}</p>
-      <div>
-        <button className="text-button" disabled={!state.canReset} onClick={askReset}>清空工作台</button>
-        {busy && <button className="secondary" onClick={state.cancel}>取消</button>}
-        <button className="primary" disabled={busy || !original.trim()} onClick={state.submit} title="Ctrl+Enter">
-          {busy ? '正在优化…' : resultMode && !stale ? '重新生成' : '开始优化'} <span aria-hidden>→</span>
+    <footer className="workspace-footer">
+      <div className="quick-info">
+        <button className="shortcut-link" onClick={onSettings}>
+          <Icon name="keyboard" />
+          {shortcutError ? <span className="field-error">快捷键不可用 · {shortcutError}</span>
+            : <><span>全局快捷键</span>{settings?.shortcut && <kbd>{settings.shortcut}</kbd>}</>}
         </button>
+        {settings && <button onClick={onSettings}>
+          <Icon name="history" size={16} />{settings.history_enabled ? '历史保存已开启' : '历史保存已关闭'}
+        </button>}
       </div>
-    </div>
-    {shortcutError && <div className="shortcut-error">快捷键不可用 · {shortcutError}</div>}
-    <div className="privacy-note">快捷键 {shortcutError ? '未启用' : settings?.shortcut}：选区不可读时使用当前剪贴板，内容可能过期，并可能立即发送到 OpenAI；已识别的受保护控件除外，部分控件可能无法识别。取消无法撤回已发送内容，OpenAI 可能按其 API 数据政策保留部分内容。结果满足条件时会自动复制并覆盖剪贴板；状态不明时需手动复制。历史默认关闭。关闭窗口后应用驻留托盘。</div>
+      <details className="privacy-note">
+        <summary>
+          <Icon name="lock" size={15} />
+          <span>选区不可读时使用当前剪贴板，内容可能过期，并可能立即发送到 OpenAI。取消无法撤回已发送内容。结果满足条件时会自动复制并覆盖剪贴板。</span>
+          <span className="more">详细说明<Icon name="arrow" size={13} /></span>
+        </summary>
+        <p>已识别的受保护控件不会触发读取或发送。部分控件可能无法识别。OpenAI 可能按其 API 数据政策保留部分内容。历史默认关闭。关闭窗口后应用驻留托盘。</p>
+      </details>
+    </footer>
   </>;
 }

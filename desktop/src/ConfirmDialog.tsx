@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { Icon } from './Icon';
 
 type Confirmation = {
   title: string;
@@ -42,7 +43,7 @@ function ConfirmDialog({ request, dismiss }: { request: Confirmation; dismiss: (
     onKeyDown={(event) => {
       if (event.key === 'Escape') { event.preventDefault(); dismiss(); }
     }}>
-    <h2 id={label}>{request.title}</h2>
+    <h2 id={label}><Icon name="alert" size={20} />{request.title}</h2>
     <p id={description}>{request.detail}</p>
     <div className="inline-actions">
       <button ref={cancel} className="secondary" onClick={dismiss}>取消</button>

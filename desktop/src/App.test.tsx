@@ -368,9 +368,11 @@ describe('优化工作区', () => {
     expect(privacy).toContain('内容可能过期');
     expect(privacy).toContain('可能立即发送到 OpenAI');
     expect(privacy).toContain('取消无法撤回');
-    expect(privacy).toContain('OpenAI 可能按其 API 数据政策保留部分内容');
     expect(privacy).toContain('自动复制并覆盖剪贴板');
-    expect(privacy).toContain('历史默认关闭');
+    fireEvent.click(screen.getByText('详细说明'));
+    const detail = screen.getByText(/OpenAI 可能按其 API 数据政策保留部分内容/);
+    expect(detail.closest('details')?.open).toBe(true);
+    expect(detail.textContent).toContain('历史默认关闭');
     expect(calls.invoke.mock.calls.some(([command]) => command === 'optimize')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: /历史记录/ }));
     await waitFor(() => expect(screen.getByText(/删除不保证安全擦除/)).toBeTruthy());
@@ -596,7 +598,8 @@ describe('优化工作区', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '查看' })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '查看' }));
     expect(screen.getByText('来源：历史记录')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /正在优化/ }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: /切换记录中/ }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByText('正在优化…')).toBeNull();
     await act(async () => { pending.resolve(result('迟到结果')); cancel.resolve(); });
     expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).value).toBe('历史原文');
     expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('历史结果');

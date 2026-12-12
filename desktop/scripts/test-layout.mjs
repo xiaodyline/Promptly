@@ -1,0 +1,177 @@
+// 直接渲染打包页面。所有资源由测试进程从 dist 提供，不连接服务或访问 Windows 用户数据。
+import { strict as assert } from 'node:assert';
+import { mkdir, readdir } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const dist = join(root, 'dist');
+const output = join(root, 'src-tauri', 'target', 'layout');
+const origin = 'http://127.0.0.1';
+const files = new Map();
+for (const file of await readdir(dist, { withFileTypes: true, recursive: true })) {
+  if (!file.isFile()) continue;
+  const path = join(file.parentPath, file.name);
+  files.set('/' + relative(dist, path).replaceAll('\\', '/'), path);
+}
+assert.ok(files.has('/index.html'), '请先运行 npm run build');
+await mkdir(output, { recursive: true });
+
+/** 固定模拟 IPC 只存在于测试浏览器中，防止真实应用误用测试数据。 */
+function mockDesktop() {
+  let ticket = 0;
+  const sample = {
+    original: '帮我整理一份项目周报，重点说下进度、遇到的问题和下周的工作，不要超过 500 字。',
+    result: '请撰写一份 500 字以内的项目周报，涵盖本周进度、遇到的问题及下周工作计划。',
+    model: 'example-model', mode: 'polish', questions: ['本周有哪些具体进展和问题？'],
+    created_at: '2026-12-10 06:31:00', id: 8,
+  };
+  const settings = { model: sample.model, history_enabled: true, shortcut: 'Ctrl+Alt+Shift+P' };
+  let history = [
+    sample,
+    { ...sample, id: 7, mode: 'concise', created_at: '2026-12-09 02:12:00', original: '我有一份用户反馈，麻烦你看看能不能帮我把重复意见合并一下。', result: '请合并用户反馈中重复的意见。' },
+    { ...sample, id: 6, created_at: '2026-12-08 12:40:00', original: '帮我把这段技术文档改成给初学者看的版本，保留示例代码。', result: '请将这段技术文档改写为初学者易懂的版本，保留示例代码。' },
+  ];
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback: () => 1,
+    async invoke(command, args) {
+      switch (command) {
+        case 'plugin:event|listen': case 'register_editor': return 1;
+        case 'plugin:event|unlisten': case 'note_editor_edit': case 'take_capture': case 'cancel_operation': return null;
+        case 'get_settings':
+          if (location.search === '?first') {
+            return { settings: { ...settings, model: '', history_enabled: false }, key_configured: false, shortcut_error: null };
+          }
+          return { settings, key_configured: true, shortcut_error: null };
+        case 'begin_operation': return { ticket: ++ticket, clipboard_marker: null };
+        case 'optimize': {
+          // 由测试明确放行，复现生成过程中编辑旧结果的分支。
+          if (args.original === '等待期间保留编辑') {
+            await new Promise((done) => { window.releaseResult = done; });
+          }
+          const long = args.original.length > 500;
+          return { optimized_text: long ? '长结果'.repeat(400) : sample.result,
+            questions: long ? ['X'.repeat(600), '问题'.repeat(300)] : sample.questions,
+            history_id: null, history_warning: null };
+        }
+        case 'auto_copy': return 'skipped';
+        case 'copy_result': return { history_warning: null };
+        case 'list_history':
+          if (args.query === '长文本') return { items: [{ ...sample, model: 'x'.repeat(400), original: 'X'.repeat(600) }], next_before: null };
+          return { items: history, next_before: null };
+        case 'delete_history': history = history.filter((item) => args.id !== null && item.id !== args.id); return;
+        case 'save_settings': return { ...settings, model: args.model, history_enabled: args.historyEnabled };
+        default: throw new Error('未模拟命令 ' + command);
+      }
+    },
+  };
+}
+
+/** 保留每个尺寸的渲染结果，同时检查两层滚动容器和主要按钮的可见范围。 */
+async function verifyLayout(page, width, stage, controls = []) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all([...document.images].map((image) => image.decode()));
+  });
+  await page.screenshot({ path: join(output, width + '-' + stage + '.png'), animations: 'disabled' });
+  const overflow = await page.evaluate(() => [...document.querySelectorAll(
+    'html, body, main, .page, .editor-card, .card-title, .editor-tools, .history-toolbar, .panel, dialog[open]',
+  )].filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.className || node.nodeName));
+  assert.deepEqual(overflow, [], width + ' ' + stage + ' 存在横向溢出 ' + overflow);
+  for (const name of controls) {
+    const button = page.getByRole('button', { name, exact: true });
+    const box = await button.boundingBox();
+    assert.ok(box && box.y >= 0 && box.y + box.height <= page.viewportSize().height,
+      width + ' ' + stage + ' 主操作不可见 ' + name + ' ' + JSON.stringify(box));
+  }
+}
+
+const browser = await chromium.launch({ channel: process.env.PROMPTLY_TEST_BROWSER || 'msedge', headless: true });
+try {
+  for (const [width, height] of [[1060, 760], [760, 580], [880, 650], [1440, 900], [744, 542]]) {
+    const page = await browser.newPage({ viewport: { width, height }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
+    const errors = [];
+    page.setDefaultTimeout(5000);
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.route('**/*', async (route) => {
+      const url = new URL(route.request().url());
+      const path = files.get(url.pathname === '/' ? '/index.html' : url.pathname);
+      if (url.origin !== origin || !path) {
+        errors.push('页面发起了非打包资源请求');
+        return route.abort();
+      }
+      return route.fulfill({ path });
+    });
+    await page.addInitScript(mockDesktop);
+    await page.goto(origin);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    const original = page.getByLabel('原始需求', { exact: true });
+    await button('example-model').waitFor();
+    await verifyLayout(page, width, 'workspace', ['开始优化', '复制']);
+    await original.fill('帮我整理一份项目周报，重点说下进度、遇到的问题和下周的工作，不要超过 500 字。');
+    await original.press('Control+Enter');
+    await page.getByText('本周有哪些具体进展和问题？').waitFor();
+    await button('重新生成').waitFor();
+    await verifyLayout(page, width, 'result', ['重新生成', '复制']);
+    await button('复制').click();
+    await button('已复制').waitFor();
+    await original.fill('等待期间保留编辑');
+    await button('开始优化').click();
+    await page.waitForFunction(() => !!window.releaseResult);
+    await verifyLayout(page, width, 'pending', ['取消']);
+    await page.getByLabel('优化结果', { exact: true }).fill('保留我的编辑内容');
+    await page.evaluate(() => window.releaseResult());
+    await button('使用新结果').waitFor();
+    await verifyLayout(page, width, 'candidate', ['保留现有编辑', '使用新结果']);
+    await button('保留现有编辑').click();
+    assert.equal(await page.getByLabel('优化结果', { exact: true }).inputValue(), '保留我的编辑内容');
+    await button('清空工作台').focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('dialog').waitFor();
+    assert.ok(await button('取消').evaluate((node) => node === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert.ok(await button('确认清空').evaluate((node) => node === document.activeElement));
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert.ok(await button('清空工作台').evaluate((node) => node === document.activeElement));
+    await original.fill('长文本'.repeat(300));
+    await button('开始优化').click();
+    await page.getByText('X'.repeat(600), { exact: true }).waitFor();
+    await verifyLayout(page, width, 'long', ['重新生成', '复制']);
+    await button('历史记录').click();
+    await button('查看').first().waitFor();
+    await verifyLayout(page, width, 'history');
+    await page.getByRole('searchbox').fill('长文本');
+    await page.getByText('X'.repeat(600), { exact: true }).waitFor();
+    await verifyLayout(page, width, 'history-long');
+    await button('删除').first().click();
+    await verifyLayout(page, width, 'confirm', ['取消', '确认删除']);
+    await button('取消').click();
+    await button('设置').click();
+    await verifyLayout(page, width, 'settings', ['保存 Key', '保存快捷键', '保存设置']);
+    await page.getByLabel('模型', { exact: true }).fill('model-'.repeat(120));
+    await button('保存设置').click();
+    await page.getByText('设置已保存。').waitFor();
+    await verifyLayout(page, width, 'settings-long');
+    await button('工作台').click();
+    await verifyLayout(page, width, 'workspace-long-model');
+    await page.goto(origin + '/?first');
+    await button('配置 API Key').waitFor();
+    await verifyLayout(page, width, 'first', ['配置 API Key', '开始优化']);
+    await page.getByText('详细说明').click();
+    assert.ok(await page.getByText(/OpenAI 可能按其 API 数据政策保留部分内容/).isVisible());
+    await button('配置 API Key').click();
+    await page.getByLabel('API Key', { exact: true }).fill('synthetic-placeholder');
+    await button('工作台').click();
+    await button('设置').click();
+    assert.equal(await page.getByLabel('API Key', { exact: true }).inputValue(), '');
+    assert.deepEqual(errors, []);
+    await page.close();
+    console.log(width + '×' + height + ' 三页、长文本、键盘与确认框通过');
+  }
+  console.log('截图目录 ' + output);
+} finally {
+  await browser.close();
+}

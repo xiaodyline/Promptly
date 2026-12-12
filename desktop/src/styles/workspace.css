@@ -1,0 +1,169 @@
+/* 工具栏只显示下一次请求的模式，已有结果的模式留在结果标题中。 */
+.workspace-toolbar, .quick-info, .editor-tools, .card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.workspace-toolbar { justify-content: flex-start; flex-wrap: wrap; gap: 14px; }
+.workspace-toolbar h1 { margin-right: 6px; }
+.segmented { display: flex; padding: 4px; gap: 3px; border-radius: 11px; background: #e8eaf3; }
+.segmented button { min-height: 32px; padding: 5px 16px; color: #5b6176; font-weight: 550; border-radius: 8px; }
+.segmented button:hover { color: var(--accent); }
+.segmented .selected { color: var(--accent); background: white; box-shadow: 0 1px 4px #30346718; font-weight: 650; }
+.mode-description { font-size: 13px; color: var(--muted); }
+.reset-button { margin-left: auto; color: var(--muted); padding: 7px 9px; }
+.reset-button:hover:not(:disabled) { color: var(--danger); background: #fcebef; }
+
+/* 两个编辑器根据窗口可用高度等分宽度，长内容只在各自编辑区内滚动。 */
+.editor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap);
+  flex: 1;
+}
+.editor-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 310px;
+  transition: border-color .15s, box-shadow .15s;
+}
+.editor-card:has(textarea:focus) { border-color: #897de7; box-shadow: 0 0 0 3px #785bf016; }
+.card-title {
+  flex: none;
+  flex-wrap: wrap;
+  min-height: 60px;
+  padding: 12px var(--panel-pad);
+  border-bottom: 1px solid var(--rule);
+  gap: 6px;
+}
+.card-title > span, .count { color: var(--quiet); font-size: 12px; font-variant-numeric: tabular-nums; }
+.original-card h2 .icon { color: #5b6480; }
+.stale-note { border-radius: 0; padding: 8px var(--panel-pad); font-size: 12px; }
+.editing-area { display: flex; position: relative; flex: 1 1 0; min-height: 115px; }
+.editing-area textarea {
+  width: 100%;
+  height: 100%;
+  min-height: 115px;
+  position: absolute;
+  inset: 0;
+  resize: none;
+  background: transparent;
+  border: none;
+  padding: 18px var(--panel-pad);
+  font-size: 15px;
+  line-height: 1.9;
+  color: #2c3046;
+  caret-color: var(--accent);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+/* 使用整张编辑卡的聚焦描边，保留强制色模式下的原生焦点。 */
+@media (forced-colors: none) {
+  .editing-area textarea:focus { outline: none; }
+}
+.result-placeholder {
+  margin: auto;
+  text-align: center;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--quiet);
+  font-size: 13px;
+  pointer-events: none;
+  user-select: none;
+}
+.result-placeholder img { width: clamp(100px, 18vh, 160px); margin-bottom: 8px; }
+.result-placeholder strong { font-size: 15px; font-weight: 550; color: #555c74; }
+.result-placeholder .icon { color: var(--accent); margin-bottom: 12px; }
+.editing-area:has(textarea:focus:not([readonly])) .result-placeholder { visibility: hidden; }
+.editor-tools { flex: none; gap: 8px; padding: 13px var(--panel-pad); min-height: 69px; border-top: 1px solid var(--rule); }
+.generate { min-height: 40px; padding-inline: 15px 12px; gap: 8px; }
+.generate:not(:disabled) { background-image: linear-gradient(115deg, #ffffff11, #37159418); }
+.key-tip { display: inline-flex; gap: 2px; align-items: center; font: 500 11px "Segoe UI", sans-serif; padding: 3px 5px; margin-left: 5px; background: #ffffff26; border-radius: 5px; }
+.edit-actions { display: flex; align-items: center; gap: 3px; }
+.undo { border-radius: 7px; width: 32px; height: 32px; color: var(--muted); }
+.edit-actions .count { padding-left: 13px; margin-left: 7px; border-left: 1px solid var(--border); }
+.copy-button { color: var(--accent); background: #f6f4ff; border-color: #d9d3fc; min-width: 94px; min-height: 40px; }
+.copy-button.copied { color: var(--success); background: #e9f8f1; border-color: #b6e4ce; }
+.questions {
+  padding: 11px var(--panel-pad);
+  max-height: clamp(72px, 14vh, 150px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: #7c5424;
+  background: #fffaed;
+  border-top: 1px solid #f4ecd8;
+  font-size: 13px;
+}
+.questions p { position: relative; margin-top: 4px; padding-left: 12px; }
+.questions p::before { position: absolute; left: 1px; content: '·'; font-weight: 700; }
+.candidate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px var(--panel-pad);
+  border: 1px solid #d5cffb;
+  border-radius: 13px;
+  background: #f2efff;
+  gap: 16px;
+}
+.candidate-content { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.candidate-content > strong { color: var(--accent); }
+.candidate-hint { color: var(--muted); margin-left: 12px; font-size: 12px; }
+.candidate .questions { margin-top: 8px; padding: 6px 12px; border-radius: 8px; }
+.candidate button { flex: none; }
+.preview-body { white-space: pre-wrap; max-height: 116px; overflow: auto; margin-top: 4px; }
+.workspace-footer { display: grid; gap: 13px; }
+.quick-info { flex-wrap: wrap; gap: 6px; }
+.quick-info button { min-height: 28px; gap: 8px; color: var(--muted); font-size: 12px; }
+.quick-info button:hover { color: var(--accent); }
+.shortcut-link { max-width: 100%; min-width: 0; }
+.shortcut-link > span { white-space: normal; text-align: left; }
+.shortcut-link kbd {
+  max-width: min(40vw, 350px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid var(--border);
+  border-bottom-color: #cdd2df;
+  border-radius: 6px;
+  padding: 3px 8px;
+  color: #535b72;
+  background: #fff;
+  font: 550 12px "Segoe UI", sans-serif;
+}
+.privacy-note { font-size: 12px; color: var(--quiet); line-height: 1.75; }
+.privacy-note summary { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; list-style: none; }
+.privacy-note summary > .icon { margin-top: 3px; }
+.privacy-note .more { flex: none; color: var(--accent); display: inline-flex; gap: 3px; align-items: center; margin-left: auto; }
+.privacy-note[open] .more .icon { transform: rotate(90deg); }
+.privacy-note p { padding-left: 23px; padding-top: 6px; }
+@media (max-width: 880px), (max-height: 650px) {
+  .editor-card { min-height: 248px; }
+  .editor-tools { min-height: 58px; padding-block: 9px; }
+  .generate, .copy-button { min-height: 36px; }
+  .card-title { min-height: 50px; padding-block: 10px; }
+  .workspace-toolbar { gap: 10px; }
+  .segmented button { min-height: 29px; padding: 4px 12px; }
+  .mode-description, .reset-button { font-size: 12px; }
+  .editing-area textarea { padding-block: 13px; font-size: 14px; }
+  .result-placeholder img { width: 96px; margin-bottom: 4px; }
+  .workspace-footer { gap: 7px; }
+  .privacy-note { line-height: 1.6; }
+  .candidate { align-items: flex-start; padding-block: 11px; }
+  .workspace-page:has(.candidate) .editing-area,
+  .workspace-page:has(.candidate) textarea { min-height: 92px; }
+}
+@media (max-width: 740px) {
+  .mode-description { display: none; }
+  .key-tip { display: none; }
+  .candidate { flex-direction: column; align-items: stretch; }
+  .candidate .inline-actions { justify-content: flex-end; }
+}
+@media (max-width: 680px) {
+  .editor-grid { grid-template-columns: minmax(0, 1fr); }
+  .workspace-toolbar h1 { width: 100%; }
+  .reset-button { padding-inline: 2px; }
+  .editor-tools .count { font-size: 11px; }
+}

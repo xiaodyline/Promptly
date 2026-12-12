@@ -1,3 +1,4 @@
+import { Icon } from './Icon';
 import { modeLabel, type HistoryItem } from './domain';
 import { useHistory } from './useHistory';
 import type { Ask } from './ConfirmDialog';
@@ -42,12 +43,13 @@ export function HistoryView({ enabled, refresh, ask, onOpen, onDeleted, onSettin
   return <section className="history-view">
     <div className="history-toolbar">
       <div className="search">
+        <Icon name="search" />
         <input type="search" aria-label="搜索历史记录" placeholder="搜索原文或优化结果" value={query}
           disabled={deleting} onChange={(event) => history.search(event.target.value)} />
-        {query && <button aria-label="清除搜索" disabled={deleting} onClick={() => history.search('')}>×</button>}
+        {query && <button aria-label="清除搜索" disabled={deleting} onClick={() => history.search('')}><Icon name="close" size={16} /></button>}
       </div>
       <button className="secondary destructive" disabled={!items.length || deleting} onClick={() => confirmRemoval()}>
-        清空历史
+        <Icon name="trash" size={16} />清空历史
       </button>
     </div>
     <div className="history-info">
@@ -60,6 +62,7 @@ export function HistoryView({ enabled, refresh, ask, onOpen, onDeleted, onSettin
     <div className="history-list panel" aria-busy={phase === 'initial' || phase === 'more' || deleting}>
       {phase === 'initial' && <div className="empty" role="status">正在读取历史…</div>}
       {phase === 'ready' && !items.length && <div className="empty">
+        <div className="empty-icon"><Icon name={query.trim() ? 'search' : 'history'} size={32} /></div>
         <strong>{query.trim() ? '没有匹配的记录' : '暂无历史记录'}</strong>
         {query.trim() ? <button className="text-button" onClick={() => history.search('')}>查看全部记录</button> :
           enabled === false && <button className="secondary" onClick={onSettings}>前往设置开启保存</button>}
@@ -67,7 +70,7 @@ export function HistoryView({ enabled, refresh, ask, onOpen, onDeleted, onSettin
       {items.map((item) => <article className="history-item" key={item.id}>
         <div className="history-body">
           <div className="history-meta">
-            <strong>{modeLabel(item.mode)}</strong>
+            <strong><Icon name={item.mode} size={14} />{modeLabel(item.mode)}</strong>
             <span>{item.model}</span>
             <time>{formatHistoryTime(item.created_at)}</time>
           </div>
@@ -78,7 +81,7 @@ export function HistoryView({ enabled, refresh, ask, onOpen, onDeleted, onSettin
           <button className="secondary" aria-describedby={`original-${item.id}`} disabled={deleting}
             onClick={() => onOpen(item)}>查看</button>
           <button className="text-button destructive" aria-describedby={`original-${item.id}`} disabled={deleting}
-            onClick={() => confirmRemoval(item)}>删除</button>
+            onClick={() => confirmRemoval(item)} aria-label="删除" title="删除"><Icon name="trash" size={17} /></button>
         </div>
       </article>)}
       {phase === 'failed' && <div className="notice error" role="alert">
