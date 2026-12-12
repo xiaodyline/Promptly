@@ -33,6 +33,52 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('优化工作区', () => {
+  it('改写原文后区分旧结果，失败仍允许查看，恢复原文后解除标记', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    let attempts = 0;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'optimize') return ++attempts === 1 ? Promise.resolve(result('甲的结果')) : Promise.reject('网络请求失败');
+      if (command === 'auto_copy') return Promise.resolve('copied');
+      return fallback(command);
+    });
+    render(<App />);
+    const input = screen.getByLabelText('原始需求');
+    fireEvent.change(input, { target: { value: '甲' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await screen.findByRole('button', { name: '已复制' });
+    fireEvent.change(input, { target: { value: '乙' } });
+    expect(screen.getByText(/原文已修改/)).toBeTruthy();
+    expect(screen.queryByText('已复制')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await screen.findByText(/网络请求失败/);
+    expect(screen.getByText(/原文已修改/)).toBeTruthy();
+    expect(screen.getByDisplayValue('甲的结果')).toBeTruthy();
+    fireEvent.change(input, { target: { value: '甲' } });
+    expect(screen.queryByText(/原文已修改/)).toBeNull();
+    expect(screen.getByRole('button', { name: /重新生成/ })).toBeTruthy();
+  });
+
+  it('查看候选的正文、模式和问题后可保留现有编辑，迟到结果不会触发复制', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    const pending = deferred<{ optimized_text: string; questions: string[] }>();
+    calls.invoke.mockImplementation((command: string) => command === 'optimize' ? pending.promise : fallback(command));
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '甲' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await waitFor(() => expect(calls.invoke).toHaveBeenCalledWith('optimize', expect.anything()));
+    fireEvent.change(screen.getByLabelText('优化结果'), { target: { value: '我的修改' } });
+    fireEvent.click(screen.getByRole('button', { name: '简洁' }));
+    await act(async () => pending.resolve({ optimized_text: '候选正文', questions: ['候选问题？'] }));
+    const preview = screen.getByRole('region', { name: '新结果预览' });
+    expect(preview.textContent).toContain('润色');
+    expect(preview.textContent).toContain('候选正文');
+    expect(preview.textContent).toContain('候选问题？');
+    fireEvent.click(screen.getByRole('button', { name: '保留现有编辑' }));
+    expect(screen.queryByText('候选正文')).toBeNull();
+    expect(screen.getByDisplayValue('我的修改')).toBeTruthy();
+    expect(calls.invoke.mock.calls.some(([command]) => command === 'auto_copy')).toBe(false);
+  });
+
   it('首次进入工作台可查看发送、剪贴板和历史说明', async () => {
     calls.invoke.mockImplementation((command: string) => command === 'list_history' ? Promise.resolve({ items: [], next_before: null }) :
       command === 'get_settings' ? Promise.resolve({ ...initial, key_configured: false }) : Promise.resolve(null));
@@ -89,6 +135,7 @@ describe('优化工作区', () => {
     expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('我的编辑');
     expect(calls.invoke.mock.calls.filter(([command]) => command === 'auto_copy')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: '使用新结果' }));
+    expect(calls.invoke.mock.calls.filter(([command]) => command === 'auto_copy')).toHaveLength(1);
     expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('迟到的新结果');
     expect(screen.getByText('由润色模式生成')).toBeTruthy();
     expect(screen.getByRole('button', { name: '简洁' }).className).toContain('selected');
