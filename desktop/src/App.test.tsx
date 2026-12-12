@@ -34,7 +34,7 @@ afterEach(cleanup);
 
 describe('优化工作区', () => {
   it('首次进入工作台可查看发送、剪贴板和历史说明', async () => {
-    calls.invoke.mockImplementation((command: string) => command === 'list_history' ? Promise.resolve([]) :
+    calls.invoke.mockImplementation((command: string) => command === 'list_history' ? Promise.resolve({ items: [], next_before: null }) :
       command === 'get_settings' ? Promise.resolve({ ...initial, key_configured: false }) : Promise.resolve(null));
     render(<App />);
     const privacy = screen.getByText(/选区不可读时使用当前剪贴板/).textContent!;
@@ -257,7 +257,7 @@ describe('优化工作区', () => {
     calls.invoke.mockImplementation((command: string) => {
       if (command === 'optimize') return pending.promise;
       if (command === 'cancel_operation') return cancel.promise;
-      if (command === 'list_history') return Promise.resolve([record]);
+      if (command === 'list_history') return Promise.resolve({ items: [record], next_before: null });
       return fallback(command);
     });
     render(<App />);
@@ -283,7 +283,7 @@ describe('优化工作区', () => {
     ];
     const fallback = calls.invoke.getMockImplementation()!;
     calls.invoke.mockImplementation((command: string, args: { id?: number | null } | undefined) => {
-      if (command === 'list_history') return Promise.resolve([...records]);
+      if (command === 'list_history') return Promise.resolve({ items: [...records], next_before: null });
       if (command === 'delete_history') { records = args?.id == null ? [] : records.filter((record) => record.id !== args.id); return Promise.resolve(); }
       return fallback(command);
     });

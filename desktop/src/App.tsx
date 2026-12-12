@@ -11,6 +11,7 @@ type Captured = { text: string; source: string; clipboard_marker: ClipboardMarke
 type OperationStart = { ticket: number; clipboard_marker: ClipboardMarker | null };
 type Result = { optimized_text: string; questions: string[]; history_id: number | null; history_warning: string | null };
 type HistoryItem = { id: number; original: string; result: string; mode: Mode; model: string; created_at: string };
+type HistoryPage = { items: HistoryItem[]; next_before: number | null };
 type Candidate = { result: Result; mode: Mode };
 
 // 所有错误均以界面提示呈现，不将原文或密钥写入浏览器日志。
@@ -327,12 +328,12 @@ export default function App() {
 
   async function showHistory() {
     setSection('history');
-    try { setHistory(await invoke<HistoryItem[]>('list_history')); }
+    try { setHistory((await invoke<HistoryPage>('list_history')).items); }
     catch (error) { setNotice(message(error)); }
   }
 
   async function removeHistory(id: number | null) {
-    try { await invoke('delete_history', { id }); setHistory(await invoke<HistoryItem[]>('list_history')); setNotice('历史记录已删除。'); }
+    try { await invoke('delete_history', { id }); setHistory((await invoke<HistoryPage>('list_history')).items); setNotice('历史记录已删除。'); }
     catch (error) { setNotice(message(error)); }
   }
 

@@ -13,7 +13,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
-use store::{HistoryItem, HistoryPermit, Settings, Store};
+use store::{HistoryPage, HistoryPermit, Settings, Store};
 #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
 use tauri::Listener;
 use tauri::{Emitter, Manager, State};
@@ -652,7 +652,7 @@ mod ipc_tests {
             .is_err()
         );
         assert_eq!(
-            invoke(&window, "list_history", json!({}), url).unwrap()[0]["result"],
+            invoke(&window, "list_history", json!({}), url).unwrap()["items"][0]["result"],
             "原始结果"
         );
         {
@@ -677,7 +677,7 @@ mod ipc_tests {
             assert_eq!(actual, "编辑后的合成结果");
         }
         assert_eq!(
-            invoke(&window, "list_history", json!({}), url).unwrap()[0]["result"],
+            invoke(&window, "list_history", json!({}), url).unwrap()["items"][0]["result"],
             "编辑后的合成结果"
         );
         println!("隔离窗口站中，真实 IPC 手动复制和历史更新通过");
@@ -782,7 +782,7 @@ mod ipc_tests {
         assert_eq!(settings["model"], "test-model");
         assert_eq!(settings["history_enabled"], true);
         assert_eq!(
-            invoke(&window, "list_history", json!({}), local).unwrap(),
+            invoke(&window, "list_history", json!({}), local).unwrap()["items"],
             json!([])
         );
         let history_id = app
@@ -817,12 +817,32 @@ mod ipc_tests {
             .is_none()
         );
         assert_eq!(
-            invoke(&window, "list_history", json!({}), local).unwrap()[0]["result"],
+            invoke(&window, "list_history", json!({}), local).unwrap()["items"][0]["result"],
             "编辑后"
+        );
+        let page = invoke(
+            &window,
+            "list_history",
+            json!({"query":"编辑", "beforeId":history_id+1}),
+            local,
+        )
+        .unwrap();
+        assert_eq!(page["items"][0]["id"], history_id);
+        assert_eq!(page["items"][0]["questions"], json!([]));
+        assert_eq!(page["next_before"], Value::Null);
+        assert_eq!(
+            invoke(
+                &window,
+                "list_history",
+                json!({"beforeId":history_id}),
+                local
+            )
+            .unwrap()["items"],
+            json!([])
         );
         invoke(&window, "delete_history", json!({"id":history_id}), local).unwrap();
         assert_eq!(
-            invoke(&window, "list_history", json!({}), local).unwrap(),
+            invoke(&window, "list_history", json!({}), local).unwrap()["items"],
             json!([])
         );
         app.state::<AppState>()
@@ -831,7 +851,7 @@ mod ipc_tests {
             .unwrap();
         invoke(&window, "delete_history", json!({"id":null}), local).unwrap();
         assert_eq!(
-            invoke(&window, "list_history", json!({}), local).unwrap(),
+            invoke(&window, "list_history", json!({}), local).unwrap()["items"],
             json!([])
         );
         let (ticket, revision) = app.state::<AppState>().requests.advance().unwrap();
@@ -1327,10 +1347,20 @@ async fn auto_copy(
     Ok(if copied { "copied" } else { "skipped" }.into())
 }
 
-/// 查询已启用时保存的本地历史。
+/// 将可能扫描较多历史的检索放到后台，避免占用窗口消息循环。
 #[tauri::command]
-fn list_history(state: State<'_, AppState>) -> Result<Vec<HistoryItem>, String> {
-    state.store.list_history()
+async fn list_history<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    query: Option<String>,
+    before_id: Option<i64>,
+) -> Result<HistoryPage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .store
+            .history_page(query.as_deref().unwrap_or_default(), before_id)
+    })
+    .await
+    .map_err(|_| "无法读取历史记录")?
 }
 
 /// 删除指定记录或清空本地历史。

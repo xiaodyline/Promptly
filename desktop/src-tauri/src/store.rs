@@ -20,6 +20,15 @@ pub struct HistoryItem {
     pub questions: Vec<String>,
 }
 
+/// 以最后一条已交付记录的编号续查，末页不提供游标。
+#[derive(Debug, Serialize)]
+pub struct HistoryPage {
+    pub items: Vec<HistoryItem>,
+    pub next_before: Option<i64>,
+}
+
+const HISTORY_PAGE_SIZE: usize = 30;
+
 /// 仅在历史开启时签发。每次关闭都会使此前签发的所有许可失效。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HistoryPermit(i64);
@@ -178,16 +187,31 @@ impl Store {
         self.save_generation(self.history_permit()?, original, result, mode, model, &[])
     }
 
-    /// 查询最近的本地记录，不包含任何凭据。
+    /// 供小型测试夹具读取第一页，正式界面使用游标遍历。
+    #[cfg(test)]
     pub fn list_history(&self) -> Result<Vec<HistoryItem>, String> {
+        Ok(self.history_page("", None)?.items)
+    }
+
+    /// 在本地按原文或正文检索。instr 将百分号和下划线当作普通字符。
+    pub fn history_page(&self, query: &str, before_id: Option<i64>) -> Result<HistoryPage, String> {
         let conn = self
             .0
             .lock()
             .map_err(|_| "历史记录暂时不可用".to_string())?;
-        let mut statement = conn.prepare("SELECT id,original,result,mode,model,created_at,questions FROM history ORDER BY id DESC LIMIT 200")
+        // 按主键范围继续，翻页时新增、删除或清空记录不会使偏移量漂移。
+        let upper = before_id.map_or(i64::MAX, |id| id.saturating_sub(1));
+        let mut statement = conn
+            .prepare(
+                "SELECT id,original,result,mode,model,created_at,questions
+             FROM history
+             WHERE id<=?1 AND (?2='' OR instr(lower(original),lower(?2))>0
+                                   OR instr(lower(result),lower(?2))>0)
+             ORDER BY id DESC LIMIT ?3",
+            )
             .map_err(|_| "无法读取历史记录".to_string())?;
-        let items = statement
-            .query_map([], |row| {
+        let mut items = statement
+            .query_map(params![upper, query.trim(), HISTORY_PAGE_SIZE + 1], |row| {
                 Ok(HistoryItem {
                     id: row.get(0)?,
                     original: row.get(1)?,
@@ -199,10 +223,14 @@ impl Store {
                     questions: serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default(),
                 })
             })
-            .map_err(|_| "无法读取历史记录".to_string())?;
-        items
+            .map_err(|_| "无法读取历史记录".to_string())?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| "无法读取历史记录".to_string())
+            .map_err(|_| "无法读取历史记录".to_string())?;
+        // 只多读一条来确认后续页，避免每次搜索都额外扫描整表做计数。
+        let next_before =
+            (items.len() > HISTORY_PAGE_SIZE).then(|| items[HISTORY_PAGE_SIZE - 1].id);
+        items.truncate(HISTORY_PAGE_SIZE);
+        Ok(HistoryPage { items, next_before })
     }
 
     /// 用户成功复制编辑结果后，更新该次生成记录。
@@ -239,6 +267,46 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_pages_reach_old_matches_without_duplicates_during_inserts() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        store.save_user_settings("model", true).unwrap();
+        for index in 1..=240 {
+            let original = if index == 1 {
+                "最早的记录"
+            } else {
+                "普通记录"
+            };
+            let result = if index == 2 { "50%_A" } else { "500XA" };
+            store
+                .save_history(original, result, "polish", "model")
+                .unwrap();
+        }
+        let mut before = None;
+        let mut ids = Vec::new();
+        loop {
+            let page = store.history_page("记录", before).unwrap();
+            assert_eq!(page.items.len(), HISTORY_PAGE_SIZE);
+            if before.is_none() {
+                store
+                    .save_history("新记录", "正文", "concise", "model")
+                    .unwrap();
+            }
+            ids.extend(page.items.iter().map(|item| item.id));
+            before = page.next_before;
+            if before.is_none() {
+                break;
+            }
+        }
+        assert_eq!(ids, (1..=240).rev().collect::<Vec<_>>());
+        assert_eq!(store.history_page("最早", None).unwrap().items[0].id, 1);
+        let special = store.history_page(" %_a ", None).unwrap();
+        assert_eq!(special.items.len(), 1);
+        assert_eq!(special.items[0].id, 2);
+        assert!(special.next_before.is_none());
+        assert!(store.history_page("未匹配", None).unwrap().items.is_empty());
+    }
 
     #[test]
     fn generation_requires_uninterrupted_permission_and_preserves_questions() {

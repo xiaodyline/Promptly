@@ -25,7 +25,7 @@ Windows 本地提示词优化工作区，使用 React、TypeScript、Tauri 2 和
 | `register_editor`、`note_editor_edit`、`take_capture`、`begin_operation`、`cancel_operation` | 模拟运行时验证参数、票据与编辑版本；隔离真实窗口通过合成采集事件验证部分完整调用链。 |
 | `optimize` | 模拟运行时验证缺少配置和失效票据；隔离真实窗口使用固定结果验证成功路径，另有本机模拟服务及真实 Responses API 验证。 |
 | `copy_result`、`auto_copy` | 隔离窗口站通过模拟运行时 IPC、实际 Windows 剪贴板和实际工作进程检查成功与拒绝；自动复制使用指定隔离桌面的测试启动器。 |
-| `list_history`、`delete_history` | 模拟运行时 IPC 验证查询、删除和清空；手动复制成功后的历史更新在隔离窗口站检查。 |
+| `list_history`、`delete_history` | 按原文和正文检索本地记录，`query` 为字面关键词，`beforeId` 为上一页返回的 `next_before`。每页至多 30 条，末页游标为空。模拟运行时 IPC 验证查询、删除和清空，手动复制成功后的历史更新在隔离窗口站检查。 |
 | `save_shortcut` | 隔离真实窗口通过设置界面验证冲突、保存和重启注册。 |
 
 `cargo test --manifest-path src-tauri/Cargo.toml ipc_tests` 使用 Tauri 模拟运行时和项目配置，检查本地 IPC 参数、过期票据、远程来源和未注册命令；导航源判断有独立测试。模拟运行时与应用共用通用命令注册清单；依赖真实窗口运行时的快捷键设置命令由真实窗口测试覆盖。模拟运行时不会启动真实 WebView，真实窗口的导航及生命周期仍需桌面验收。
