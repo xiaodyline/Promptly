@@ -38,6 +38,120 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+describe('设置和凭据状态', () => {
+  it('先编辑再读取或保存时只更新生效值，后续草稿保持不动', async () => {
+    const read = deferred<typeof initial>();
+    const save = deferred<typeof initial.settings>();
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'get_settings') return read.promise;
+      if (command === 'save_settings') return save.promise;
+      return fallback(command);
+    });
+    render(<App />);
+    expect(screen.getByText('正在读取配置')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    const model = screen.getByLabelText('模型') as HTMLInputElement;
+    const button = screen.getByRole('button', { name: '保存设置' });
+    fireEvent.change(model, { target: { value: '模型草稿' } });
+    expect(button.hasAttribute('disabled')).toBe(true);
+    await act(async () => read.resolve(initial));
+    expect(model.value).toBe('模型草稿');
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(calls.invoke.mock.calls.filter(([name]) => name === 'save_settings')).toHaveLength(1);
+    fireEvent.change(model, { target: { value: '下一版' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: '保存本地历史记录' }));
+    await act(async () => save.resolve({ ...initial.settings, model: '' }));
+    expect(screen.getByText('配置模型')).toBeTruthy();
+    expect(model.value).toBe('下一版');
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText(/设置有未保存的更改/)).toBeTruthy();
+  });
+
+  it('读取失败时不写入默认值，可重试并从连接入口配置', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    let attempts = 0;
+    calls.invoke.mockImplementation((command: string) => command === 'get_settings'
+      ? ++attempts === 1 ? Promise.reject('无法读取安全存储') : Promise.resolve({ ...initial, key_configured: false })
+      : fallback(command));
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '读取失败' }));
+    const save = screen.getByRole('button', { name: '保存设置' });
+    fireEvent.click(save);
+    expect(calls.invoke.mock.calls.some(([name]) => name === 'save_settings')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+    await screen.findByRole('button', { name: '配置 API Key' });
+    expect(screen.getByDisplayValue('test-model')).toBeTruthy();
+    expect(screen.queryByText(/无法读取安全存储/)).toBeNull();
+  });
+
+  it('保存新的 Key 后旧配置响应不会回退状态，删除需明确确认', async () => {
+    const read = deferred<typeof initial>();
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'get_settings') return read.promise;
+      if (command === 'save_key' || command === 'delete_key') return Promise.resolve();
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: '合成值' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存 Key' }));
+    await screen.findByText(/已安全保存/);
+    await act(async () => read.resolve({ ...initial, key_configured: false }));
+    const remove = screen.getByRole('button', { name: '删除 Key' });
+    expect(remove.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(remove);
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(calls.invoke.mock.calls.some(([name]) => name === 'delete_key')).toBe(false);
+    fireEvent.click(remove);
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    await screen.findByRole('button', { name: '配置 API Key' });
+    expect(calls.invoke.mock.calls.filter(([name]) => name === 'delete_key')).toHaveLength(1);
+    expect(remove.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('切页和隐藏都会清空未提交的密钥，保留普通模型草稿', async () => {
+    let hide!: () => void;
+    calls.listen.mockImplementation((event: string, callback: () => void) => {
+      if (event === 'promptly-cancel') hide = callback;
+      return Promise.resolve(() => {});
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    fireEvent.change(screen.getByLabelText('模型'), { target: { value: '普通草稿' } });
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: '合成值' } });
+    fireEvent.click(screen.getByRole('button', { name: '工作台' }));
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    const key = screen.getByLabelText('API Key') as HTMLInputElement;
+    expect(key.value).toBe('');
+    fireEvent.change(key, { target: { value: '另一个合成值' } });
+    await act(async () => hide());
+    expect(key.value).toBe('');
+    expect(screen.getByDisplayValue('普通草稿')).toBeTruthy();
+    expect(calls.invoke.mock.calls.some(([name]) => name === 'save_key')).toBe(false);
+  });
+
+  it('启动快捷键失败可见，成功保存才恢复可用标识', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'get_settings') return Promise.resolve({ ...initial, shortcut_error: '旧快捷键已占用' });
+      if (command === 'save_shortcut') return Promise.resolve({ ...initial.settings, shortcut: 'Ctrl+Alt+F12' });
+      return fallback(command);
+    });
+    render(<App />);
+    await screen.findByText(/快捷键不可用/);
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    fireEvent.change(screen.getByLabelText('快捷键'), { target: { value: 'Ctrl+Alt+F12' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存快捷键' }));
+    await screen.findByText(/快捷键已更新/);
+    fireEvent.click(screen.getByRole('button', { name: '工作台' }));
+    expect(screen.queryByText(/快捷键不可用/)).toBeNull();
+    expect(screen.getByText(/Ctrl\+Alt\+F12/)).toBeTruthy();
+  });
+});
+
 describe('优化工作区', () => {
   it('仅空闲时的原文区 Ctrl+Enter 可提交，换行、中文输入法和重复按键不提交', async () => {
     const pending = deferred<ReturnType<typeof result>>();

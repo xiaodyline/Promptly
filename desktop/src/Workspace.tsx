@@ -32,7 +32,7 @@ function CandidatePreview({ state }: { state: WorkspaceState }) {
 }
 
 /** 展示一次优化所涉及的原文、编辑结果和交付选择。 */
-export function Workspace({ state, settings, ask }: { state: WorkspaceState; settings: Settings; ask: Ask }) {
+export function Workspace({ state, settings, shortcutError, ask }: { state: WorkspaceState; settings: Settings | null; shortcutError: string | null; ask: Ask }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const { mode, original, source, result, resultMode, questions, busy, copying, copied, autoCopying, stale } = state;
 
@@ -111,6 +111,7 @@ export function Workspace({ state, settings, ask }: { state: WorkspaceState; set
         </button>
       </div>
     </div>
-    <div className="privacy-note">快捷键 {settings.shortcut}：选区不可读时使用当前剪贴板，内容可能过期，并可能立即发送到 OpenAI；已识别的受保护控件除外，部分控件可能无法识别。取消无法撤回已发送内容，OpenAI 可能按其 API 数据政策保留部分内容。结果满足条件时会自动复制并覆盖剪贴板；状态不明时需手动复制。历史默认关闭。关闭窗口后应用驻留托盘。</div>
+    {shortcutError && <div className="shortcut-error">快捷键不可用 · {shortcutError}</div>}
+    <div className="privacy-note">快捷键 {shortcutError ? '未启用' : settings?.shortcut}：选区不可读时使用当前剪贴板，内容可能过期，并可能立即发送到 OpenAI；已识别的受保护控件除外，部分控件可能无法识别。取消无法撤回已发送内容，OpenAI 可能按其 API 数据政策保留部分内容。结果满足条件时会自动复制并覆盖剪贴板；状态不明时需手动复制。历史默认关闭。关闭窗口后应用驻留托盘。</div>
   </>;
 }
