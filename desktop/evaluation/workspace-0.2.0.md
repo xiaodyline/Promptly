@@ -1,6 +1,6 @@
 # Promptly 0.2.0 审查与验收
 
-2026-12-12 在 Windows x64 上从 `3ba5de5` 开始审查。OpenSpec 变更为 `refine-promptly-workspace`。沿用 Tauri 2、React 和 Rust，将界面状态拆开管理，并把历史许可、请求失效和快捷键约束放在 Rust 端统一判定。
+2026-12-12 在 Windows x64 上从 `3ba5de5` 开始审查。OpenSpec 变更 [refine-promptly-workspace](../../openspec/changes/archive/2026-12-12-refine-promptly-workspace/tasks.md) 已完成 13 项任务并归档。沿用 Tauri 2、React 和 Rust，将界面状态拆开管理，并把历史许可、请求失效和快捷键约束放在 Rust 端统一判定。
 
 ## 发现与修复
 
@@ -59,3 +59,14 @@
 - 本轮未使用个人 API Key，未调用真实 OpenAI 接口。模拟响应验证请求流程，不能据此评估模型的改写质量。
 - 非激活桌面使用合成采集事件，禁用托盘。尚未验证 Codex App 的选区直读、实际快捷键到目标应用粘贴的完整路径和真实托盘菜单。
 - 未安装、升级或卸载用户的桌面应用。旧版实机记录见 [桌面](windows-runtime.md)、[记事本](windows-notepad.md)和[剪贴板](windows-clipboard.md)。
+
+## 规格复核
+
+按 `spec-driven` 流程完成[提案](../../openspec/changes/archive/2026-12-12-refine-promptly-workspace/proposal.md)、[设计](../../openspec/changes/archive/2026-12-12-refine-promptly-workspace/design.md)、[规格差异](../../openspec/changes/archive/2026-12-12-refine-promptly-workspace/specs/)和实施验收。四份主规格合计新增 9 项要求，修订 1 项，既有场景全部保留。归档前后均通过 `openspec validate --all --strict`。
+
+| 主规格 | 合并后要求数 | 场景数 |
+| --- | ---: | ---: |
+| [本地工作区](../../openspec/specs/local-workspace/spec.md) | 9 | 20 |
+| [提示词优化](../../openspec/specs/prompt-optimization/spec.md) | 7 | 16 |
+| [结果交付](../../openspec/specs/result-delivery/spec.md) | 6 | 14 |
+| [文本采集](../../openspec/specs/text-capture/spec.md) | 4 | 11 |
