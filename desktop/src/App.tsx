@@ -15,7 +15,7 @@ export default function App() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [shortcutInput, setShortcutInput] = useState('');
   const workspace = useWorkspace(() => setSection('workspace'), () => setKeyInput(''));
-  const currentNotice = section === 'workspace' ? workspace.notice || notice : notice;
+  const currentNotice = section === 'workspace' ? workspace.feedback?.text || notice : notice;
 
   useEffect(() => {
     void invoke<PublicSettings>('get_settings').then((data) => {

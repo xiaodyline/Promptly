@@ -750,6 +750,61 @@ describe('优化工作区', () => {
     expect(calls.invoke.mock.calls.some(([command]) => command === 'auto_copy')).toBe(false);
   });
 
+  it('空闲隐藏不会误报取消或清空编辑内容', async () => {
+    let close!: () => void;
+    calls.listen.mockImplementation((event: string, handler: () => void) => {
+      if (event === 'promptly-cancel') close = handler;
+      return Promise.resolve(() => {});
+    });
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '仍在编写' } });
+    await act(async () => close());
+    expect(screen.queryByText(/已取消/)).toBeNull();
+    expect(screen.getByDisplayValue('仍在编写')).toBeTruthy();
+  });
+
+  it.each([true, false])('旧任务手动复制返回不覆盖新结果的反馈，旧复制成功：%s', async (succeeded) => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    const previous = deferred<void>();
+    let number = 0;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'optimize') return Promise.resolve(result(`正文${++number}`));
+      if (command === 'copy_result') return previous.promise.then(() => {
+        if (!succeeded) throw '旧复制失败';
+        return { history_warning: '旧历史保存失败' };
+      });
+      if (command === 'auto_copy') return Promise.resolve(number === 2 ? 'copied' : 'skipped');
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '原文' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    await screen.findByDisplayValue('正文1');
+    fireEvent.click(screen.getByRole('button', { name: '复制' }));
+    fireEvent.click(screen.getByRole('button', { name: /重新生成/ }));
+    await screen.findByDisplayValue('正文2');
+    await act(async () => previous.resolve());
+    expect(screen.getByRole('status').textContent).toContain('已自动复制');
+    expect(screen.getByRole('status').textContent).not.toContain('旧');
+    expect(screen.getByRole('button', { name: '已复制' })).toBeTruthy();
+  });
+
+  it('同时保留历史写入和自动复制的错误', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'optimize') return Promise.resolve({ ...result('仍可用'), history_warning: '无法保存历史记录' });
+      if (command === 'auto_copy') return Promise.reject('无法写入剪贴板');
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '待处理' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
+    const status = await screen.findByRole('status');
+    expect(status.textContent).toContain('无法保存历史记录');
+    expect(status.textContent).toContain('无法写入剪贴板');
+    expect(screen.getByDisplayValue('仍可用')).toBeTruthy();
+  });
+
   it('保存密钥后清空输入框，不回显已保存内容', async () => {
     const fallback = calls.invoke.getMockImplementation()!;
     calls.invoke.mockImplementation((command: string) => command === 'save_key' ? Promise.resolve() : fallback(command));
@@ -793,6 +848,10 @@ describe('优化工作区', () => {
     expect(screen.getByText('需要确认的内容')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('优化结果'), { target: { value: '修改后的正文' } });
     expect(screen.getByRole('button', { name: '复制' })).toBeTruthy();
+    expect(screen.queryByText(/已自动复制/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('优化结果'), { target: { value: '    \n' } });
+    expect(screen.getByRole('button', { name: '复制' }).hasAttribute('disabled')).toBe(true);
+    expect(calls.invoke.mock.calls.some(([command]) => command === 'copy_result')).toBe(false);
   });
 
   it('自动复制正在核对时暂不允许修改或再次复制新结果', async () => {

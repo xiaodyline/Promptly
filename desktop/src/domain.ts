@@ -17,6 +17,8 @@ export function message(error: unknown): string {
 
 
 export type Section = 'workspace' | 'history' | 'settings';
+export type Tone = 'info' | 'success' | 'warning' | 'error';
+export type Feedback = { text: string; tone: Tone; copy?: boolean };
 
 /** 工作台与历史共用的模式名称，避免把下次选择误作本次生成模式。 */
 export function modeLabel(mode: Mode) {
