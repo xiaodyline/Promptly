@@ -76,6 +76,18 @@ describe('划词浮窗', () => {
     },
   );
 
+  it('超时找回保留结果和历史告警，只有点击才手动复制', async () => {
+    const copy_warning = '复制结果未知，剪贴板可能已改变，请检查后手动复制';
+    ipc.invoke.mockResolvedValueOnce({ ...source, revision: 1, restored: 1, phase: 'idle',
+      generated: { ...response, version: 1, copied: false, mode: 'enhance', copy_warning, history_warning: '历史未保存' } });
+    render(<SelectionPopup />);
+    await screen.findByText(copy_warning + '。历史未保存');
+    expect(ipc.invoke.mock.calls.some(([cmd]) => cmd === 'copy_selection')).toBe(false);
+    click('复制');
+    await screen.findByRole('button', { name: '已复制' });
+    expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === 'copy_selection')).toHaveLength(1);
+  });
+
   it('隐藏时不重现窗口，托盘找回已完成稿不重复生成或复制', async () => {
     const saved = { ...source, hidden: true, mode: 'enhance', phase: 'idle', revision: 4,
       generated: { ...response, mode: 'enhance', version:4, copied:false, copy_warning:'剪贴板已变化' } };

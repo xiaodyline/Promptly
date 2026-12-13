@@ -105,6 +105,7 @@ pub(crate) struct Notice {
     revision: u64,
     concise: bool,
     copied: bool,
+    reason: Option<&'static str>,
     failed: bool,
     history_warning: bool,
 }
@@ -123,6 +124,16 @@ fn notice(s: &Selection) -> Option<Notice> {
         revision: s.revision,
         concise: s.mode.as_deref() == Some("concise"),
         copied: delivery.is_some_and(|r| r.copied),
+        // 通知仅传固定分类，不透传底层错误或剪贴板内容。
+        reason: delivery
+            .and_then(|r| r.copy_warning.as_deref())
+            .map(|w| match w {
+                "自动复制已关闭，请手动复制" => "disabled",
+                "剪贴板已变化，请手动复制" => "changed",
+                "无法确认剪贴板状态，请手动复制" => "unverified",
+                _ if w.starts_with("复制结果未知") => "unknown",
+                _ => "failed",
+            }),
         failed: s.error.is_some(),
         history_warning: delivery.is_some_and(|r| r.result.history_warning.is_some()),
     })

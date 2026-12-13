@@ -5,10 +5,11 @@ import { Icon } from './Icon';
 
 type Status = {
   id: number; revision: number; concise: boolean;
+  reason?: 'disabled' | 'changed' | 'unverified' | 'unknown' | 'failed';
   failed: boolean; copied: boolean; history_warning: boolean;
 };
 
-/** 仅接收布尔状态，后台通知窗口不获取原文、生成稿或具体服务端错误。 */
+/** 仅接收固定状态分类，后台通知窗口不获取原文、生成稿或具体服务端错误。 */
 export function BackgroundNotice() {
   const [status, setStatus] = useState<Status | null>(null);
   useEffect(() => {
@@ -28,7 +29,11 @@ export function BackgroundNotice() {
   if (!status) return null;
   const mode = status.concise ? '简洁' : '增强';
   const ok = status.copied && !status.history_warning;
-  const text = status.failed ? mode + '失败' : mode + (status.copied ? '完成，已复制到剪贴板' : '完成，未自动复制');
+  const reason = status.reason && ({
+    disabled:'自动复制已关闭', changed:'剪贴板已变化', unverified:'无法确认剪贴板状态',
+    unknown:'复制结果未知，剪贴板可能已改变', failed:'复制失败',
+  })[status.reason];
+  const text = status.failed ? mode + '失败' : mode + (status.copied ? '完成，已复制到剪贴板' : '完成，' + (reason || '未自动复制'));
   return <div role="status" className={'background-notice' + (ok ? '' : ' warning')}>
     <Icon name={ok ? 'check' : 'alert'} size={18} />
     <div>{text}

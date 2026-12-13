@@ -658,7 +658,7 @@ impl Baseline {
     ) -> Result<bool, String> {
         crate::clipboard::validate_output(text)?;
         match self {
-            Self::System(None) => Ok(false),
+            Self::System(None) => Err("无法确认剪贴板状态，请手动复制".into()),
             Self::System(Some(marker)) => {
                 crate::clipboard::copy_popup(marker, text.to_owned(), authorize)
             }
@@ -817,12 +817,16 @@ pub(super) async fn optimize_selection(
                 let _ = handle.emit_to("main", "promptly-popup-action", "history");
             }
             // 新选区可在写库期间取代旧轮次。派发前再次核对，真正写入仍需系统锁内匹配。
-            let (copied, copy_warning) = match baseline.deliver(&result.optimized_text, || {
-                popup.dispatch_guard(id, revision, ticket, permit)
-            }) {
-                Ok(true) => (true, None),
-                Ok(false) => (false, Some("剪贴板已变化或无法确认，请手动复制".into())),
-                Err(error) => (false, Some(error)),
+            let (copied, copy_warning) = if popup.lock()?.copy_disabled {
+                (false, Some("自动复制已关闭，请手动复制".into()))
+            } else {
+                match baseline.deliver(&result.optimized_text, || {
+                    popup.dispatch_guard(id, revision, ticket, permit)
+                }) {
+                    Ok(true) => (true, None),
+                    Ok(false) => (false, Some("剪贴板已变化，请手动复制".into())),
+                    Err(error) => (false, Some(error)),
+                }
             };
             Ok(PopupResult {
                 result,
@@ -1138,7 +1142,12 @@ mod tests {
         let changed = Baseline::capture(true, None);
         *TEST_CLIPBOARD.lock().unwrap() = "新内容".into();
         assert!(!changed.deliver("不可覆盖", || Ok(())).unwrap());
-        assert!(!Baseline::System(None).deliver("无基准", || Ok(())).unwrap());
+        assert!(
+            Baseline::System(None)
+                .deliver("无基准", || Ok(()))
+                .unwrap_err()
+                .contains("无法确认")
+        );
     }
 
     #[test]

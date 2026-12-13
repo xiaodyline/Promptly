@@ -7,6 +7,17 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: mocked.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: mocked.listen }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+it.each([['disabled','自动复制已关闭'], ['changed','剪贴板已变化'], ['unverified','无法确认'], ['unknown','复制结果未知'], ['failed','复制失败']])(
+  '托盘通知区分 %s 并保留历史失败', async (reason, label) => {
+    mocked.listen.mockResolvedValue(() => {});
+    mocked.invoke.mockImplementation(async cmd => cmd === 'background_notice'
+      ? {id:1, revision:2, reason, history_warning:true} : undefined);
+    render(<BackgroundNotice />);
+    const notice = await screen.findByRole('status');
+    expect(notice.textContent).toContain(label);
+    expect(notice.textContent).toContain('历史未保存');
+  });
+
 it.each([
   [true, false, false, '简洁完成，已复制到剪贴板'],
   [false, false, false, '简洁完成，未自动复制'],

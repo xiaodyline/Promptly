@@ -1,0 +1,22 @@
+pwsh -NoProfile -File scripts/test-isolated-clipboard.ps1
+隔离窗口站中，IPC 自动复制及变化后跳过通过
+隔离窗口站中，真实 IPC 手动复制和历史更新通过
+校验子进程拒绝交互窗口站标识
+校验子进程读取隔离剪贴板
+校验子进程拒绝覆盖更改后的文本
+校验子进程在基准稳定时写入
+延迟渲染前后序列号变化：false
+延迟更新的序列号变化：true
+延迟更新的所有者变化：false
+延迟更新的格式变化：false
+同一所有者延迟更新后允许写入：false
+原位延迟更新后基准仍相同：false
+浮窗空、文本、图片、富文本、文件列表、自定义格式和中途复制同文通过
+隔离写入超时前后均终止子进程且不重试
+隔离窗口站的手动复制通过
+test clipboard::tests::isolated_clipboard_roundtrip_and_changed_guard ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 83 filtered out; finished in 12.52s
+
+
+测试前后交互剪贴板序列号一致：True

@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 const WORKER_ARG: &str = "--promptly-clipboard-worker";
+const WRITE_UNKNOWN: &str = "复制结果未知，剪贴板可能已改变，请检查后手动复制";
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_TEXT: usize = 1_000_000;
 
@@ -56,9 +57,21 @@ impl Marker {
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Request {
     Snapshot,
-    PopupWrite { sequence: u32, text: String },
-    Read { track_marker: bool },
-    Write { marker: Marker, text: String },
+    PopupWrite {
+        sequence: u32,
+        text: String,
+    },
+    #[cfg(debug_assertions)]
+    IsolatedTimeout {
+        after_clear: bool,
+    },
+    Read {
+        track_marker: bool,
+    },
+    Write {
+        marker: Marker,
+        text: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -291,7 +304,7 @@ fn execute_guarded<G>(
                 let _ = writer.join();
                 let _ = reader.join();
                 return Err(if writing {
-                    "复制结果未知，剪贴板可能已改变，请检查后手动复制"
+                    WRITE_UNKNOWN
                 } else {
                     "剪贴板读取超时，请手动输入"
                 }
@@ -325,6 +338,24 @@ pub(crate) fn same_sequence(expected: u32, current: Option<u32>) -> Result<bool,
 
 fn handle(request: Request) -> Result<Response, String> {
     match request {
+        // 仅经独立窗口站身份确认的调试子进程允许在清空边界模拟卡死。
+        #[cfg(debug_assertions)]
+        Request::IsolatedTimeout { after_clear } => {
+            let station = std::env::var_os("PROMPTLY_TEST_EXPECTED_STATION").ok_or("未隔离")?;
+            if !matches_test_station(&station) {
+                return Err("未隔离".into());
+            }
+            let stall = || {
+                thread::sleep(TIMEOUT * 3);
+                Err("测试未终止".to_string())
+            };
+            if after_clear {
+                write_checked("不得写入", || Ok(true), || Ok(()), stall)?;
+            } else {
+                stall()?;
+            }
+            Err("超时测试未停止".into())
+        }
         Request::Snapshot => {
             let _guard = Clipboard::new_attempts(5).map_err(|_| "剪贴板不可用")?;
             Ok(Response {
@@ -745,11 +776,22 @@ mod tests {
                 .unwrap();
             drop(input);
             // 子进程操作剪贴板会同步通知本线程的所有者窗口，等待期间需分派窗口消息。
+            #[cfg(not(debug_assertions))]
+            let simulate_timeout = false;
+            #[cfg(debug_assertions)]
+            let simulate_timeout = matches!(request, Request::IsolatedTimeout { .. });
             let started = Instant::now();
             let wait = loop {
                 let status =
                     MsgWaitForMultipleObjects(Some(&[process.hProcess]), false, 50, QS_ALLINPUT);
-                if status == WAIT_OBJECT_0 || started.elapsed() >= Duration::from_secs(5) {
+                if status == WAIT_OBJECT_0
+                    || started.elapsed()
+                        >= if simulate_timeout {
+                            TIMEOUT
+                        } else {
+                            Duration::from_secs(5)
+                        }
+                {
                     break status;
                 }
                 let mut message = MSG::default();
@@ -766,6 +808,17 @@ mod tests {
             let _ = GetExitCodeProcess(process.hProcess, &mut exit);
             let _ = CloseHandle(process.hProcess);
             let _ = CloseHandle(process.hThread);
+            if simulate_timeout {
+                assert_ne!(wait, WAIT_OBJECT_0);
+                assert_eq!(exit, 1);
+                drop(std::fs::File::from_raw_handle(parent_output.0));
+                return Response {
+                    text: None,
+                    marker: None,
+                    status: "error".into(),
+                    error: Some(WRITE_UNKNOWN.into()),
+                };
+            }
             assert_eq!(wait, WAIT_OBJECT_0, "隔离剪贴板子进程超时");
             assert_eq!(exit, 0, "隔离剪贴板子进程异常退出");
             let mut output = String::new();
@@ -1502,6 +1555,73 @@ mod tests {
             }
             assert!(handle(Request::Read { track_marker: true }).is_err());
             write_popup("替换非文本");
+            // 合成单像素 DIB、RTF 和双空字符结尾的 DROPFILES，均不读取用户文件。
+            let mut dib = vec![0u8; 44];
+            dib[0] = 40;
+            dib[4] = 1;
+            dib[8] = 1;
+            dib[12] = 1;
+            dib[14] = 32;
+            let mut files = vec![0u8; 20];
+            files[0] = 20;
+            files[16] = 1;
+            files.extend(
+                "C:\\PromptlySynthetic.txt\0\0"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes),
+            );
+            let rtf = RegisterClipboardFormatW(w!("Rich Text Format"));
+            assert_ne!(rtf, 0);
+            for (format, data) in [(8, dib), (rtf, b"{\\rtf1 sample}\0".to_vec()), (15, files)] {
+                {
+                    let _guard = Clipboard::new_attempts_for(owner.0.cast(), 5).unwrap();
+                    clipboard_win::empty().unwrap();
+                    if format == rtf {
+                        raw::set_string_with("sample", clipboard_win::options::NoClear).unwrap();
+                    }
+                    let memory = GlobalAlloc(GMEM_MOVEABLE, data.len()).unwrap();
+                    let ptr = GlobalLock(memory);
+                    assert!(!ptr.is_null());
+                    std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
+                    let _ = GlobalUnlock(memory);
+                    SetClipboardData(format, Some(HANDLE(memory.0))).unwrap();
+                    assert!(marker_locked().is_none());
+                }
+                let sequence = crate::capture::clipboard_sequence().unwrap();
+                let result = isolated_worker(
+                    &station_name,
+                    &station_name,
+                    Request::PopupWrite {
+                        sequence,
+                        text: "浮窗正文".into(),
+                    },
+                );
+                assert_eq!(result.status, "copied");
+                let before = crate::capture::clipboard_sequence().unwrap();
+                copy_explicitly("浮窗正文").unwrap();
+                assert_eq!(
+                    handle(Request::PopupWrite {
+                        sequence: before,
+                        text: "不能覆盖".into()
+                    })
+                    .unwrap()
+                    .status,
+                    "changed"
+                );
+            }
+            println!("浮窗空、文本、图片、富文本、文件列表、自定义格式和中途复制同文通过");
+            #[cfg(debug_assertions)]
+            for after_clear in [false, true] {
+                let before = crate::capture::clipboard_sequence();
+                let outcome = isolated_worker(
+                    &station_name,
+                    &station_name,
+                    Request::IsolatedTimeout { after_clear },
+                );
+                assert_eq!(outcome.error.as_deref(), Some(WRITE_UNKNOWN));
+                assert_eq!(before != crate::capture::clipboard_sequence(), after_clear);
+            }
+            println!("隔离写入超时前后均终止子进程且不重试");
             // 手动复制走真实产品路径，且只写入已验证的隔离窗口站。
             copy_explicitly("手动复制的中文\n第二行").unwrap();
             {
