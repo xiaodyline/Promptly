@@ -83,7 +83,7 @@ fn schedule(app: AppHandle, id: u64, anchor: Anchor) {
         let canceled = || {
             !popup
                 .lock()
-                .is_ok_and(|session| session.enabled && session.version == id)
+                .is_ok_and(|session| session.enabled && session.probe == id)
         };
         if let Some(text) = capture::popup_selection(anchor.hwnd, (anchor.x, anchor.y), canceled) {
             publish(&app, id, anchor, text);
@@ -124,7 +124,7 @@ pub(super) async fn observe(app: AppHandle, watcher: u64) {
     let mut interacted = false;
     loop {
         tokio::time::sleep(Duration::from_millis(16)).await;
-        let (id, current) = {
+        let (probe, current) = {
             let Ok(session) = popup.lock() else {
                 return;
             };
@@ -132,11 +132,11 @@ pub(super) async fn observe(app: AppHandle, watcher: u64) {
                 return;
             }
             (
-                session.version,
+                session.probe,
                 session
                     .selection
                     .as_ref()
-                    .map(|s| (s.anchor.hwnd, s.pinned)),
+                    .map(|s| (s.id, s.anchor.hwnd, s.pinned)),
             )
         };
         let down = pressed(primary);
@@ -149,7 +149,7 @@ pub(super) async fn observe(app: AppHandle, watcher: u64) {
         let point = (started || released || outside_button)
             .then(cursor_target)
             .flatten();
-        if let Some((origin, pinned)) = current {
+        if let Some((id, origin, pinned)) = current {
             let foreground = capture::foreground_window();
             interacted |= foreground == own;
             // 浮窗内由前端处理 Esc，避免输入法取消组词时误关闭。固定后保留本次结果。
@@ -178,8 +178,13 @@ pub(super) async fn observe(app: AppHandle, watcher: u64) {
                 gesture = Gesture::default();
                 continue;
             }
-            // 即使新的一次只是单击，也应撤销之前正在等待的探针。
-            if popup.clear(None).unwrap_or(false) {
+            // 新按下只废弃探针，是否结束已有会话由失焦或显式关闭决定。
+            if let Ok(mut session) = popup.lock() {
+                session.interrupt_probe();
+            }
+            if let Some((id, _, false)) = current
+                && popup.clear(Some(id)).unwrap_or(false)
+            {
                 hide_empty(&app);
             }
             gesture.down = point.filter(|target| started && external(target));
@@ -192,7 +197,7 @@ pub(super) async fn observe(app: AppHandle, watcher: u64) {
                 && gesture.release(end, Instant::now(), threshold, double_click)
                 && end.hwnd == capture::foreground_window()
             {
-                schedule(app.clone(), id, end);
+                schedule(app.clone(), probe, end);
             }
             gesture.down = None;
         }

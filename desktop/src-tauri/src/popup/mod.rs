@@ -72,20 +72,31 @@ struct Session {
     // 再次开启时旧观察循环即使还没醒来，也不能恢复采集。
     watcher: u64,
     enabled: bool,
-    version: u64,
+    // 探针代次只证明一次新手势仍有效，不能用来判断上一轮模型任务是否有效。
+    probe: u64,
     selection: Option<Selection>,
     startup_error: Option<String>,
 }
 
 impl Session {
     /// 一次按下就使之前的读取失效，不必等下一次松手或下一次成功采集。
+    fn interrupt_probe(&mut self) {
+        self.probe = self.probe.wrapping_add(1);
+    }
+
     fn invalidate(&mut self) -> bool {
-        self.version = self.version.wrapping_add(1);
+        self.interrupt_probe();
         self.selection.take().is_some()
     }
 
     fn publish(&mut self, id: u64, anchor: Anchor, text: String) -> bool {
-        if !self.enabled || self.version != id || self.selection.is_some() {
+        if !self.enabled
+            || self.probe != id
+            || self
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.id == id || s.pinned)
+        {
             return false;
         }
         self.selection = Some(Selection {
@@ -219,9 +230,14 @@ pub(super) async fn set_popup_enabled(
 // 通知只携带变化信号。窗口就绪前即使错过事件，也可主动读取当前这一个快照。
 fn publish(app: &AppHandle, id: u64, anchor: Anchor, text: String) {
     let popup = app.state::<Popup>();
-    let accepted = popup
-        .lock()
-        .is_ok_and(|mut session| session.publish(id, anchor, text));
+    // 只有确认有效的新选区才取代旧任务。持会话锁时先使旧票据失效，再让新命令进入。
+    let accepted = popup.lock().is_ok_and(|mut session| {
+        let replaces = session.selection.is_some();
+        if !session.publish(id, anchor, text) {
+            return false;
+        }
+        !replaces || popup.requests.advance().is_ok()
+    });
     if accepted {
         let _ = app.emit_to(LABEL, CHANGED, ());
     }
@@ -234,7 +250,7 @@ pub(super) fn test_selection(app: &AppHandle) {
     if !popup.testing {
         return;
     }
-    let Ok(id) = popup.lock().map(|session| session.version) else {
+    let Ok(id) = popup.lock().map(|session| session.probe) else {
         return;
     };
     publish(
@@ -537,7 +553,7 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
-        assert!(session.publish(session.version, POINT, "甲".into()));
+        assert!(session.publish(session.probe, POINT, "甲".into()));
         let s = session.selection.as_mut().unwrap();
         assert_eq!(s.input(None, None).unwrap(), "甲");
         assert!(!serde_json::to_string(&s).unwrap().contains("甲"));
@@ -564,13 +580,35 @@ mod tests {
         assert!(!session.publish(0, POINT, "关闭中".into()));
         session.enabled = true;
         session.invalidate();
-        let old = session.version;
+        let old = session.probe;
         session.invalidate();
         assert!(!session.publish(old, POINT, "迟到".into()));
-        assert!(session.publish(session.version, POINT, "新选区".into()));
+        assert!(session.publish(session.probe, POINT, "新选区".into()));
         assert!(session.current(old).is_err());
-        assert!(!session.publish(session.version, POINT, "重复".into()));
+        assert!(!session.publish(session.probe, POINT, "重复".into()));
         assert_eq!(session.selection.unwrap().text, "新选区");
+    }
+
+    #[test]
+    fn interrupted_probe_does_not_replace_a_running_or_pinned_session() {
+        let mut session = Session {
+            enabled: true,
+            ..Session::default()
+        };
+        assert!(session.publish(0, POINT, "甲".into()));
+        session.current(0).unwrap().advance(1).unwrap();
+        session.interrupt_probe();
+        session.interrupt_probe();
+        assert!(!session.publish(1, POINT, "已过期".into()));
+        assert_eq!(session.current(0).unwrap().revision, 1);
+        session.current(0).unwrap().pinned = true;
+        assert!(!session.publish(2, POINT, "误触".into()));
+        session.current(0).unwrap().pinned = false;
+        assert!(session.publish(2, POINT, "乙".into()));
+        assert!(session.current(0).is_err());
+        session.enabled = false;
+        session.invalidate();
+        assert!(!session.publish(2, POINT, "旧选区".into()));
     }
 
     #[test]
