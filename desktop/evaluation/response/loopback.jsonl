@@ -1,0 +1,3 @@
+{"n":100,"p50_us":659,"p95_us":883,"strategy":"rebuilt"}
+{"n":100,"p50_us":652,"p95_us":866,"strategy":"fresh_tcp"}
+{"n":100,"p50_us":99,"p95_us":203,"strategy":"reused"}

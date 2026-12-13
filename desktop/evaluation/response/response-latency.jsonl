@@ -1,0 +1,12 @@
+{"version":"baseline","kind":"short-完成","n":20,"失败率":0,"失败分类":{},"feedback":{"n":20,"P50":1,"P95":1},"first":{"n":20,"P50":377,"P95":379},"committed":{"n":20,"P50":359,"P95":361},"copyIpc":{"n":20,"P50":358,"P95":360},"finalVisible":{"n":20,"P50":377,"P95":379}}
+{"version":"baseline","kind":"short-取消","n":20,"失败率":0,"失败分类":{},"feedback":{"n":20,"P50":1,"P95":1},"cancelFeedback":{"n":20,"P50":14,"P95":15}}
+{"version":"baseline","kind":"long-完成","n":20,"失败率":0,"失败分类":{},"feedback":{"n":20,"P50":1,"P95":1},"first":{"n":20,"P50":996,"P95":999},"committed":{"n":20,"P50":978,"P95":980},"copyIpc":{"n":20,"P50":977,"P95":979},"finalVisible":{"n":20,"P50":996,"P95":999}}
+{"version":"baseline","kind":"long-取消","n":20,"失败率":0,"失败分类":{},"feedback":{"n":20,"P50":1,"P95":1},"cancelFeedback":{"n":20,"P50":14,"P95":15}}
+{"version":"baseline","kind":"burst-完成","n":20,"失败率":0,"失败分类":{},"feedback":{"n":20,"P50":1,"P95":1},"first":{"n":20,"P50":262,"P95":265},"committed":{"n":20,"P50":243,"P95":246},"copyIpc":{"n":20,"P50":242,"P95":245},"finalVisible":{"n":20,"P50":262,"P95":265}}
+{"version":"baseline","kind":"burst-取消","n":20,"失败率":0,"失败分类":{},"feedback":{"n":20,"P50":1,"P95":1},"cancelFeedback":{"n":20,"P50":14,"P95":15}}
+{"version":"candidate","kind":"short-完成","n":20,"失败率":0,"失败分类":{},"feedback":{"n":20,"P50":1,"P95":1},"first":{"n":20,"P50":140,"P95":144},"committed":{"n":20,"P50":358,"P95":360},"copyIpc":{"n":20,"P50":357,"P95":359},"finalVisible":{"n":20,"P50":375,"P95":377}}
+{"version":"candidate","kind":"short-取消","n":20,"失败率":0,"失败分类":{},"feedback":{"n":20,"P50":1,"P95":1},"cancelFeedback":{"n":20,"P50":14,"P95":15}}
+{"version":"candidate","kind":"long-完成","n":20,"失败率":0,"失败分类":{},"feedback":{"n":20,"P50":1,"P95":1},"first":{"n":20,"P50":129,"P95":143},"committed":{"n":20,"P50":974,"P95":977},"copyIpc":{"n":20,"P50":973,"P95":977},"finalVisible":{"n":20,"P50":978,"P95":982}}
+{"version":"candidate","kind":"long-取消","n":20,"失败率":0,"失败分类":{},"feedback":{"n":20,"P50":1,"P95":1},"cancelFeedback":{"n":20,"P50":14,"P95":15}}
+{"version":"candidate","kind":"burst-完成","n":20,"失败率":0,"失败分类":{},"feedback":{"n":20,"P50":1,"P95":1},"first":{"n":20,"P50":141,"P95":143},"committed":{"n":20,"P50":244,"P95":246},"copyIpc":{"n":20,"P50":243,"P95":245},"finalVisible":{"n":20,"P50":261,"P95":263}}
+{"version":"candidate","kind":"burst-取消","n":20,"失败率":0,"失败分类":{},"feedback":{"n":20,"P50":1,"P95":1},"cancelFeedback":{"n":20,"P50":14,"P95":14}}
