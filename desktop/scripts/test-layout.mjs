@@ -117,6 +117,17 @@ function mockDesktop() {
 
 /** 保留每个尺寸的渲染结果，同时检查两层滚动容器和主要按钮的可见范围。 */
 async function verifyLayout(page, width, stage, controls = []) {
+  // 同时覆盖常规设置、紧凑分类和历史筛选。长型号必须留出箭头空间。
+  if (['settings', 'settings-long', 'history'].includes(stage)) {
+    const fields = await page.locator('select:visible').evaluateAll(nodes => nodes.map(node => {
+      const style = getComputedStyle(node);
+      return style.appearance === 'none' && style.backgroundImage !== 'none'
+        && parseFloat(style.paddingRight) >= 40 && style.textOverflow === 'ellipsis'
+        && node.offsetHeight >= 34;
+    }));
+    assert.equal(fields.length, stage === 'history' ? 1 : width <= 800 ? 4 : 3);
+    assert.ok(fields.every(Boolean), width + ' ' + stage + ' 下拉框样式不一致');
+  }
   await page.evaluate(async () => {
     await document.fonts.ready;
     await Promise.all([...document.images].map((image) => image.decode()));
@@ -333,6 +344,12 @@ try {
     await verifyLayout(page,width,'detail',['在工作台打开']);
     if (width <= 800) await button('‹ 返回列表').click();
     await verifyLayout(page, width, 'history');
+    const filter = page.getByLabel('筛选模式');
+    await filter.focus();
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await filter.inputValue(), 'concise');
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await filter.inputValue(), '');
     await page.getByRole('searchbox').fill('长文本');
     await page.locator('.archive-entry').getByText('X'.repeat(600), {exact:true}).waitFor();
     await verifyLayout(page, width, 'history-long');
