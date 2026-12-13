@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "selection",
   "description": "划词浮窗只订阅选区更新，位置、显隐和优化由 Rust 管理。",
-  "windows": ["selection"],
+  "windows": ["selection", "selection-status"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

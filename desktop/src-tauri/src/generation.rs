@@ -91,6 +91,15 @@ impl GenerationGate {
     pub fn is_current(&self, ticket: u64) -> Result<bool, String> {
         Ok(*self.revision.lock().map_err(|_| "请求状态不可用")? == ticket)
     }
+
+    /// 仅在派发剪贴板请求期间锁住票据，外部进程的执行与等待不持锁。
+    pub fn dispatch_guard(&self, ticket: u64) -> Result<std::sync::MutexGuard<'_, u64>, String> {
+        let guard = self.revision.lock().map_err(|_| "请求状态不可用")?;
+        if *guard != ticket {
+            return Err("请求已取消或被新请求取代".into());
+        }
+        Ok(guard)
+    }
 }
 
 #[cfg(test)]

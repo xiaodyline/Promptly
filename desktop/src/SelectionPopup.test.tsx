@@ -20,7 +20,7 @@ beforeEach(() => {
     if (command === 'selection_snapshot') return source;
     if (command === 'optimize_selection') return response;
     if (command === 'copy_selection') return { history_warning: null };
-    if (command === 'selection_action' || command === 'fit_selection') return;
+    if (command === 'selection_action' || command === 'fit_selection' || command === 'note_selection_edit') return;
     throw '浮窗触发了预期以外的操作';
   });
 });
@@ -29,6 +29,33 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function click(name: string) { fireEvent.click(screen.getByRole('button', { name })); }
 
 describe('划词浮窗', () => {
+  it('隐藏时不重现窗口，托盘找回已完成稿不重复生成或复制', async () => {
+    const saved = { ...source, hidden: true, mode: 'enhance', phase: 'idle', revision: 4,
+      generated: { ...response, mode: 'enhance', version:4, copied:false, copy_warning:'剪贴板已变化' } };
+    ipc.invoke.mockResolvedValueOnce(saved);
+    render(<SelectionPopup />);
+    await screen.findByDisplayValue(response.optimized_text);
+    expect(ipc.invoke.mock.calls.some(([cmd]) => cmd === 'fit_selection')).toBe(false);
+    ipc.invoke.mockResolvedValueOnce({ ...saved, hidden:false, restored:1 });
+    await act(refresh);
+    expect(await screen.findByText('剪贴板已变化')).toBeTruthy();
+    expect(await screen.findByText('是否保留示例？')).toBeTruthy();
+    expect(ipc.invoke.mock.calls.some(([cmd]) => cmd === 'optimize_selection' || cmd === 'copy_selection')).toBe(false);
+    expect(screen.getByRole('button', {name:'复制'})).toBeTruthy();
+  });
+
+  it('页面重载后可从 Rust 轮次恢复在途预览与失败重试入口', async () => {
+    const active = { ...source, phase:'running', mode:'concise', revision:5, preview:'进度' };
+    ipc.invoke.mockImplementation(async cmd => cmd === 'selection_snapshot' ? active : undefined);
+    render(<SelectionPopup />);
+    await screen.findByText('进度');
+    ipc.invoke.mockImplementation(async cmd => cmd === 'selection_snapshot'
+      ? { ...active, phase:'idle', error:'模型响应中断，请重试', preview:'' } : undefined);
+    await screen.findByText('重试');
+    expect(screen.queryByText('进度')).toBeNull();
+    expect(ipc.invoke.mock.calls.some(([cmd]) => cmd === 'optimize_selection')).toBe(false);
+  });
+
   it('中断时撤销预览，手动重试只发送失败输入，取消后丢弃迟到的片段', async () => {
     render(<SelectionPopup />);
     await screen.findByText('润色');
@@ -89,7 +116,8 @@ describe('划词浮窗', () => {
     fireEvent.change(result, { target: { value: '手动修改' } });
     click('复制');
     await screen.findByText('已复制');
-    expect(ipc.invoke).toHaveBeenCalledWith('copy_selection', { id: 1, version:1, text: '手动修改' });
+    expect(ipc.invoke).toHaveBeenCalledWith('note_selection_edit', { id: 1, version:1, edit:1, text: '手动修改' });
+    expect(ipc.invoke).toHaveBeenCalledWith('copy_selection', { id: 1, version:1, edit:1, text: '手动修改' });
     fireEvent.change(result, { target: { value: ' ' } });
     expect(screen.getByRole('button', { name: '复制' }).hasAttribute('disabled')).toBe(true);
     expect((screen.getByRole('button',{name:'重新润色'}) as HTMLButtonElement).disabled).toBe(true);
@@ -141,7 +169,7 @@ describe('划词浮窗', () => {
     await screen.findByRole('button', { name: '取消固定' });
     expect(ipc.invoke).toHaveBeenCalledWith('selection_action', { id: 1, action: 'pin' });
     ipc.invoke.mockRejectedValueOnce('复制失败，请重试');
-    click('复制');
+    click('已复制');
     await screen.findByText('复制失败，请重试');
     expect(screen.getByDisplayValue('优化后的正文')).toBeTruthy();
     click('划词设置');

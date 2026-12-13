@@ -1,4 +1,5 @@
 //! 划词浮窗的生命周期和 IPC。预览只保留一份内存选区，显式操作才启动独立请求。
+pub(super) mod background;
 mod placement;
 mod watcher;
 
@@ -19,11 +20,13 @@ pub(super) fn allows(label: &str, command: &str) -> bool {
             | "fit_selection"
             | "selection_action"
             | "optimize_selection"
+            | "note_selection_edit"
             | "copy_selection"
     );
     match label {
+        background::LABEL => matches!(command, "background_notice" | "show_notice"),
         LABEL => popup_only,
-        "main" => !popup_only,
+        "main" => !popup_only && !matches!(command, "background_notice" | "show_notice"),
         _ => false,
     }
 }
@@ -43,20 +46,115 @@ pub(super) struct Selection {
     text: String,
     pinned: bool,
     revision: u64,
+    hidden: bool,
     #[serde(skip)]
+    notify: bool,
+    restored: u64,
+    phase: Phase,
+    mode: Option<String>,
+    preview: String,
+    error: Option<String>,
     generated: Option<Generated>,
     #[serde(skip)]
     anchor: Anchor,
 }
 
+/// 提交边界之前允许取消，之后只允许抑制尚未派发的过期交付。
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Phase {
+    Idle,
+    Running,
+    Committing,
+}
+
 /// 每次生成只能回写本条历史。未开启历史时仍允许显式复制。
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 struct Generated {
     version: u64,
-    history_id: Option<i64>,
+    edit: u64,
+    mode: String,
+    #[serde(flatten)]
+    delivery: PopupResult,
 }
 
 impl Selection {
+    /// 同一会话内保存当前提交稿，浮窗重载后也能恢复，绝不把原始选区放进快照。
+    fn begin(
+        &mut self,
+        revision: u64,
+        mode: &str,
+        version: Option<u64>,
+        draft: Option<String>,
+    ) -> Result<String, String> {
+        if self.phase != Phase::Idle || !matches!(mode, "concise" | "enhance") {
+            return Err(EXPIRED.into());
+        }
+        let input = self.input(version, draft)?;
+        self.advance(revision)?;
+        if let Some(prior) = &mut self.generated {
+            prior.delivery.result.optimized_text.clone_from(&input);
+            prior.delivery.copied = false;
+            prior.delivery.copy_warning = None;
+        }
+        self.mode = Some(mode.into());
+        self.phase = Phase::Running;
+        self.error = None;
+        self.preview.clear();
+        Ok(input)
+    }
+
+    /// 只保留一次已校验的交付。旧请求即使晚到也不能恢复被关闭的窗口。
+    fn settle(
+        &mut self,
+        revision: u64,
+        outcome: &Result<PopupResult, String>,
+    ) -> Result<(), String> {
+        if self.revision != revision || self.phase == Phase::Idle {
+            return Err(EXPIRED.into());
+        }
+        self.preview.clear();
+        self.phase = Phase::Idle;
+        self.notify = self.hidden;
+        match outcome {
+            Ok(delivery) => {
+                self.generated = Some(Generated {
+                    version: revision,
+                    edit: 0,
+                    mode: self.mode.clone().ok_or(EXPIRED)?,
+                    delivery: delivery.clone(),
+                })
+            }
+            Err(error) => self.error = Some(error.clone()),
+        }
+        Ok(())
+    }
+
+    fn check_round(&self, revision: u64, phase: Phase) -> Result<(), String> {
+        if self.revision == revision && self.phase == phase {
+            Ok(())
+        } else {
+            Err(EXPIRED.into())
+        }
+    }
+
+    /// 取消尚未开始的 IPC 也要递增版本，防止稍后的网络请求复活。
+    fn cancel(&mut self, revision: u64) -> Result<(), String> {
+        if self.phase == Phase::Committing
+            || self
+                .generated
+                .as_ref()
+                .is_some_and(|g| g.version.wrapping_add(1) == revision)
+        {
+            return Err("已完成生成，请查看本轮结果".into());
+        }
+        self.advance(revision)?;
+        self.phase = Phase::Idle;
+        self.preview.clear();
+        self.error = None;
+        Ok(())
+    }
+
     /// 前端序号处理 IPC 乱序，尤其是取消已到达而原异步请求尚未开始的情形。
     fn advance(&mut self, revision: u64) -> Result<(), String> {
         if self.revision >= revision {
@@ -79,6 +177,20 @@ struct Session {
 }
 
 impl Session {
+    /// 普通失焦仅关闭空闲的可见卡片。在途请求和已经隐藏的结果保留到主动替换。
+    fn blur(&mut self, id: u64) -> Result<bool, String> {
+        let selection = self.current(id)?;
+        if selection.pinned || selection.hidden {
+            return Ok(false);
+        }
+        if selection.phase == Phase::Idle {
+            self.invalidate();
+        } else {
+            selection.hidden = true;
+        }
+        Ok(true)
+    }
+
     /// 一次按下就使之前的读取失效，不必等下一次松手或下一次成功采集。
     fn interrupt_probe(&mut self) {
         self.probe = self.probe.wrapping_add(1);
@@ -104,6 +216,13 @@ impl Session {
             text,
             pinned: false,
             revision: 0,
+            hidden: false,
+            notify: false,
+            restored: 0,
+            phase: Phase::Idle,
+            mode: None,
+            preview: String::new(),
+            error: None,
             generated: None,
             anchor,
         });
@@ -127,6 +246,37 @@ pub(super) struct Popup {
 }
 
 impl Popup {
+    /// 会话锁与重选、禁用共用，在派发线程接管写入前不释放，不能先检查再无锁写入。
+    fn dispatch_guard(
+        &self,
+        id: u64,
+        revision: u64,
+        ticket: u64,
+    ) -> Result<MutexGuard<'_, Session>, String> {
+        let mut session = self.lock()?;
+        session
+            .current(id)?
+            .check_round(revision, Phase::Committing)?;
+        if !self.requests.revision.is_current(ticket)? {
+            return Err(EXPIRED.into());
+        }
+        Ok(session)
+    }
+
+    fn blur(&self, app: &AppHandle, id: u64) {
+        let changed = (|| -> Result<bool, String> {
+            let mut session = self.lock()?;
+            let changed = session.blur(id)?;
+            if changed && session.selection.is_none() {
+                self.requests.advance()?;
+            }
+            Ok(changed)
+        })();
+        if changed == Ok(true) {
+            hide_empty(app);
+        }
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, Session>, String> {
         self.session.lock().map_err(|_| "划词浮窗暂时不可用".into())
     }
@@ -239,6 +389,7 @@ fn publish(app: &AppHandle, id: u64, anchor: Anchor, text: String) {
         !replaces || popup.requests.advance().is_ok()
     });
     if accepted {
+        background::sync(app);
         let _ = app.emit_to(LABEL, CHANGED, ());
     }
 }
@@ -267,12 +418,13 @@ pub(super) fn test_selection(app: &AppHandle) {
 
 // 在 UI 线程串行执行显隐，旧的隐藏任务到达时若已有新选区，不得盖掉新窗口。
 fn hide_empty(app: &AppHandle) {
+    background::sync(app);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let popup = handle.state::<Popup>();
         if popup
             .lock()
-            .is_ok_and(|session| session.selection.is_none())
+            .is_ok_and(|session| session.selection.as_ref().is_none_or(|s| s.hidden))
             && let Some(window) = handle.get_webview_window(LABEL)
         {
             placement::hide(&window);
@@ -309,7 +461,7 @@ pub(super) fn popup_opacity(
     Ok(())
 }
 
-/// 仅返回界面元数据，原文留在 Rust 会话中。
+/// 仅浮窗可读当前轮次的内存状态。未生成时没有正文，原始选区不参与序列化。
 #[tauri::command]
 pub(super) fn selection_snapshot(
     window: WebviewWindow,
@@ -321,12 +473,11 @@ pub(super) fn selection_snapshot(
         .lock()?
         .selection
         .as_ref()
-        .map(|s| (s.id, s.pinned, s.revision, s.anchor));
-    Ok(snapshot.map(|(id, pinned, revision, anchor)| {
-        serde_json::json!({
-            "id":id, "pinned":pinned, "revision":revision, "opacity":opacity,
-            "maxHeight":placement::max_height(&window,anchor)
-        })
+        .map(|s| (serde_json::json!(s), s.anchor));
+    Ok(snapshot.map(|(mut value, anchor)| {
+        value["opacity"] = opacity.into();
+        value["maxHeight"] = serde_json::json!(placement::max_height(&window, anchor));
+        value
     }))
 }
 
@@ -339,8 +490,12 @@ pub(super) fn fit_selection(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
-    let anchor = popup.lock()?.current(id)?.anchor;
-    placement::show(&window, anchor, width, height)
+    let mut session = popup.lock()?;
+    let selection = session.current(id)?;
+    if selection.hidden {
+        return Ok(());
+    }
+    placement::show(&window, selection.anchor, width, height)
 }
 
 #[derive(Deserialize)]
@@ -353,7 +508,7 @@ pub(super) enum Action {
     Unpin,
 }
 
-/// 只有固定时允许用户切到其他应用而仍保留本次结果，关闭按钮始终可用。
+/// 显式关闭会取消请求，单纯失焦由观察循环处理。
 #[tauri::command]
 pub(super) fn selection_action(
     app: AppHandle,
@@ -376,7 +531,7 @@ pub(super) fn selection_action(
             let mut session = popup.lock()?;
             session
                 .current(id)?
-                .advance(revision.ok_or("缺少取消序号")?)?;
+                .cancel(revision.ok_or("缺少取消序号")?)?;
             popup.requests.advance()?;
         }
         Action::Pin | Action::Unpin => {
@@ -406,7 +561,7 @@ impl Selection {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct PopupResult {
     #[serde(flatten)]
     result: Delivered,
@@ -429,24 +584,29 @@ enum Baseline {
 }
 
 impl Baseline {
-    fn capture(testing: bool) -> Self {
+    fn capture(testing: bool, sequence: Option<u32>) -> Self {
         if testing {
             #[cfg(any(test, all(debug_assertions, feature = "private-desktop-test")))]
             return Self::Memory(TEST_CLIPBOARD.lock().unwrap().clone());
             #[cfg(not(any(test, all(debug_assertions, feature = "private-desktop-test"))))]
             return Self::System(None);
         }
-        Self::System(crate::clipboard::popup_snapshot())
+        Self::System(crate::clipboard::popup_snapshot().filter(|m| m.matches_sequence(sequence)))
     }
-    fn deliver(self, text: &str) -> Result<bool, String> {
+    fn deliver<G>(
+        self,
+        text: &str,
+        authorize: impl FnOnce() -> Result<G, String>,
+    ) -> Result<bool, String> {
         crate::clipboard::validate_output(text)?;
         match self {
             Self::System(None) => Ok(false),
             Self::System(Some(marker)) => {
-                crate::clipboard::copy_if_unchanged(marker, text.to_owned())
+                crate::clipboard::copy_if_unchanged(marker, text.to_owned(), authorize)
             }
             #[cfg(any(test, all(debug_assertions, feature = "private-desktop-test")))]
             Self::Memory(before) => {
+                let _guard = authorize()?;
                 let mut current = TEST_CLIPBOARD.lock().unwrap();
                 if *current != before {
                     return Ok(false);
@@ -472,68 +632,148 @@ pub(super) async fn optimize_selection(
     on_progress: tauri::ipc::Channel<crate::generation::Delta>,
     retry: Option<bool>,
 ) -> Result<PopupResult, String> {
+    // 接受点击时先记录序列号，随后即使工作进程排队也不能覆盖用户新复制的内容。
+    let testing = popup.testing;
+    let sequence = if testing {
+        None
+    } else {
+        crate::capture::clipboard_sequence()
+    };
     let (ticket, original) = {
         let mut session = popup.lock()?;
         let selection = session.current(id)?;
-        let input = selection.input(version, draft)?;
-        selection.advance(revision)?;
-        (popup.requests.start(&state.store)?.0, input)
+        let input = selection.begin(revision, &mode, version, draft)?;
+        let ticket = match popup.requests.start(&state.store) {
+            Ok((ticket, _)) => ticket,
+            Err(error) => {
+                selection.phase = Phase::Idle;
+                return Err(error);
+            }
+        };
+        (ticket, input)
     };
-    // 在读取剪贴板之前固定提供商和档位，避免并发保存把原文发往另一服务。
-    let settings = state.store.settings()?;
-    let testing = popup.testing;
-    let baseline = tauri::async_runtime::spawn_blocking(move || Baseline::capture(testing))
+    let outcome = async {
+        let settings = state.store.settings()?;
+        let baseline =
+            tauri::async_runtime::spawn_blocking(move || Baseline::capture(testing, sequence));
+        let mut emit = crate::generation::sender(&popup.requests.revision, ticket, on_progress);
+        // 基准读取不再串行阻挡模型首字。快照完成过晚或状态不明时放弃自动写入。
+        let pending = request_generation(
+            &state,
+            &popup.requests,
+            ticket,
+            original,
+            mode,
+            settings,
+            retry.unwrap_or(false),
+            |text| {
+                if let Ok(mut session) = popup.lock()
+                    && let Ok(s) = session.current(id)
+                    && s.check_round(revision, Phase::Running).is_ok()
+                {
+                    s.preview.push_str(text);
+                }
+                emit(text);
+            },
+        )
+        .await?;
+        let baseline = baseline.await.unwrap_or(Baseline::System(None));
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let popup = handle.state::<Popup>();
+            let state = handle.state::<AppState>();
+            // 短临界区只裁决本轮能否提交，数据库和剪贴板子进程均不占用观察循环的锁。
+            {
+                let mut session = popup.lock()?;
+                let selection = session.current(id)?;
+                selection.check_round(revision, Phase::Running)?;
+                popup
+                    .requests
+                    .revision
+                    .if_current(ticket, || {
+                        selection.phase = Phase::Committing;
+                        Ok(())
+                    })?
+                    .ok_or(EXPIRED)?;
+            }
+            let result = pending.commit(&state.store);
+            if result.history_id.is_some() {
+                let _ = handle.emit_to("main", "promptly-popup-action", "history");
+            }
+            // 新选区可在写库期间取代旧轮次。派发前再次核对，真正写入仍需系统锁内匹配。
+            let (copied, copy_warning) = match baseline.deliver(&result.optimized_text, || {
+                popup.dispatch_guard(id, revision, ticket)
+            }) {
+                Ok(true) => (true, None),
+                Ok(false) => (false, Some("剪贴板已变化或无法确认，请手动复制".into())),
+                Err(error) => (false, Some(error)),
+            };
+            Ok(PopupResult {
+                result,
+                copied,
+                copy_warning,
+            })
+        })
         .await
-        .map_err(|_| "无法检查剪贴板")?;
-    let pending = request_generation(
-        &state,
-        &popup.requests,
-        ticket,
-        original,
-        mode,
-        settings,
-        retry.unwrap_or(false),
-        crate::generation::sender(&popup.requests.revision, ticket, on_progress),
-    )
-    .await?;
-    let handle = app.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let popup = handle.state::<Popup>();
-        let state = handle.state::<AppState>();
-        // 一律先锁会话再核对票据，与取消和更换选区的锁顺序一致。
+        .map_err(|_| "无法交付结果")?
+    }
+    .await;
+    let hidden = {
         let mut session = popup.lock()?;
         let selection = session.current(id)?;
-        if selection.revision != revision {
-            return Err(EXPIRED.to_string());
-        }
-        popup
-            .requests
-            .revision
-            .if_current(ticket, || {
-                let result = pending.commit(&state.store);
-                selection.generated = Some(Generated {
-                    version: revision,
-                    history_id: result.history_id,
-                });
-                let (copied, copy_warning) = match baseline.deliver(&result.optimized_text) {
-                    Ok(true) => (true, None),
-                    Ok(false) => (false, Some("剪贴板已变化或无法确认，请手动复制".into())),
-                    Err(e) => (false, Some(e)),
-                };
-                Ok(PopupResult {
-                    result,
-                    copied,
-                    copy_warning,
-                })
-            })?
-            .ok_or_else(|| EXPIRED.into())
-    })
-    .await
-    .map_err(|_| "无法交付结果")??;
-    if result.result.history_id.is_some() {
-        let _ = app.emit_to("main", "promptly-popup-action", "history");
+        selection.settle(revision, &outcome)?;
+        selection.hidden
+    };
+    // 重载过的 WebView 可能已失去原命令的 Promise，终态可由本窗口重新读取。
+    let _ = app.emit_to(LABEL, CHANGED, ());
+    if hidden {
+        background::sync(&app);
     }
-    Ok(result)
+    outcome
+}
+
+impl Selection {
+    /// 只在当前稿内接受更晚的编辑。旧的异步同步与手动复制回调不能改变新稿。
+    fn remember_edit(
+        &mut self,
+        version: u64,
+        edit: u64,
+        text: String,
+        copied: bool,
+    ) -> Result<(), String> {
+        if self.phase != Phase::Idle {
+            return Err(EXPIRED.into());
+        }
+        let saved = self
+            .generated
+            .as_mut()
+            .filter(|g| g.version == version)
+            .ok_or(EXPIRED)?;
+        if edit < saved.edit || (edit == saved.edit && !copied) {
+            return Err(EXPIRED.into());
+        }
+        saved.edit = edit;
+        saved.delivery.result.optimized_text = text;
+        saved.delivery.copied = copied;
+        saved.delivery.copy_warning = None;
+        self.error = None;
+        Ok(())
+    }
+}
+
+/// 仅维护本轮可恢复的内存草稿，允许空稿，不写历史、不访问剪贴板。
+#[tauri::command]
+pub(super) fn note_selection_edit(
+    popup: State<'_, Popup>,
+    id: u64,
+    version: u64,
+    edit: u64,
+    text: String,
+) -> Result<(), String> {
+    popup
+        .lock()?
+        .current(id)?
+        .remember_edit(version, edit, text, false)
 }
 
 /// 复制仅使用后端已确认的本次历史关联，复用工作台的剪贴板写入与历史许可复核。
@@ -545,9 +785,23 @@ pub(super) async fn copy_selection(
     id: u64,
     text: String,
     version: u64,
+    edit: u64,
 ) -> Result<crate::CopyFeedback, String> {
-    let history_id = popup.lock()?.current(id)?.generated_at(version)?.history_id;
-    let feedback = crate::copy_body(&state, text, history_id).await?;
+    let history_id = {
+        let mut session = popup.lock()?;
+        let selection = session.current(id)?;
+        let saved = selection.generated_at(version)?;
+        if selection.phase != Phase::Idle || edit < saved.edit {
+            return Err(EXPIRED.into());
+        }
+        saved.delivery.result.history_id
+    };
+    let feedback = crate::copy_body(&state, text.clone(), history_id).await?;
+    if let Ok(mut session) = popup.lock()
+        && let Ok(selection) = session.current(id)
+    {
+        let _ = selection.remember_edit(version, edit, text, true);
+    }
     if history_id.is_some() && feedback.history_warning.is_none() {
         let _ = app.emit_to("main", "promptly-popup-action", "history");
     }
@@ -563,6 +817,115 @@ mod tests {
         y: 2,
     };
 
+    fn example_delivery() -> PopupResult {
+        PopupResult {
+            result: Delivered {
+                optimized_text: "完成稿".into(),
+                questions: vec!["待确认".into()],
+                history_id: None,
+                history_warning: None,
+            },
+            copied: false,
+            copy_warning: Some("剪贴板已变化".into()),
+        }
+    }
+
+    #[test]
+    fn replacing_committed_round_before_dispatch_skips_the_old_write() {
+        use std::sync::Barrier;
+        let popup = Popup {
+            session: Mutex::new(Session {
+                enabled: true,
+                ..Default::default()
+            }),
+            requests: RequestCoordinator::default(),
+            update: tokio::sync::Mutex::new(()),
+            testing: true,
+        };
+        let (ticket, _) = popup.requests.advance().unwrap();
+        {
+            let mut s = popup.lock().unwrap();
+            s.publish(0, POINT, "甲".into());
+            let selected = s.current(0).unwrap();
+            selected.begin(1, "enhance", None, None).unwrap();
+            selected.phase = Phase::Committing;
+        }
+        // 强制让重选落在写库完成和派发复制之间，不依赖调度器或真实剪贴板。
+        let committed = Barrier::new(2);
+        let replaced = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                committed.wait();
+                replaced.wait();
+                assert!(popup.dispatch_guard(0, 1, ticket).is_err());
+            });
+            committed.wait();
+            {
+                let mut s = popup.lock().unwrap();
+                s.interrupt_probe();
+                assert!(s.publish(1, POINT, "乙".into()));
+                popup.requests.advance().unwrap();
+            }
+            replaced.wait();
+            worker.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn hidden_round_survives_focus_and_drops_after_valid_reselection() {
+        let mut s = Session {
+            enabled: true,
+            ..Default::default()
+        };
+        s.publish(0, POINT, "私有原文".into());
+        s.current(0)
+            .unwrap()
+            .begin(1, "enhance", None, None)
+            .unwrap();
+        assert!(s.blur(0).unwrap());
+        s.interrupt_probe();
+        assert!(!s.blur(0).unwrap());
+        let old = s.current(0).unwrap();
+        assert!(old.hidden);
+        old.check_round(1, Phase::Running).unwrap();
+        old.phase = Phase::Committing;
+        assert!(old.cancel(2).is_err());
+        assert!(s.publish(s.probe, POINT, "下一轮".into()));
+        assert!(s.current(0).is_err());
+        assert!(s.blur(1).unwrap());
+        assert!(s.selection.is_none());
+    }
+
+    #[test]
+    fn hidden_result_is_recoverable_without_history_and_never_serializes_original() {
+        let mut s = Session {
+            enabled: true,
+            ..Default::default()
+        };
+        s.publish(0, POINT, "私有原文".into());
+        let item = s.current(0).unwrap();
+        item.begin(1, "concise", None, None).unwrap();
+        item.preview = "未完成片段".into();
+        item.settle(1, &Ok(example_delivery())).unwrap();
+        assert!(item.settle(1, &Ok(example_delivery())).is_err());
+        item.begin(2, "enhance", Some(1), Some("用户修改稿".into()))
+            .unwrap();
+        item.settle(2, &Err("请求超时，请重试".into())).unwrap();
+        let snapshot = serde_json::to_string(item).unwrap();
+        assert!(
+            snapshot.contains("用户修改稿")
+                && snapshot.contains("待确认")
+                && snapshot.contains("请求超时")
+        );
+        assert!(!snapshot.contains("私有原文") && !snapshot.contains("未完成片段"));
+        item.begin(3, "enhance", Some(1), Some("用户修改稿".into()))
+            .unwrap();
+        item.cancel(4).unwrap();
+        assert!(item.settle(3, &Ok(example_delivery())).is_err());
+        item.pinned = true;
+        assert!(!s.blur(0).unwrap());
+    }
+
     #[test]
     fn current_edit_only_and_private_clipboard() {
         let mut session = Session {
@@ -575,19 +938,32 @@ mod tests {
         assert!(!serde_json::to_string(&s).unwrap().contains("甲"));
         s.generated = Some(Generated {
             version: 2,
-            history_id: Some(8),
+            edit: 0,
+            mode: "enhance".into(),
+            delivery: example_delivery(),
         });
         assert!(s.generated_at(1).is_err());
+        s.remember_edit(2, 1, "编辑稿".into(), false).unwrap();
+        s.remember_edit(2, 1, "编辑稿".into(), true).unwrap();
+        assert!(s.remember_edit(2, 1, "迟到编辑".into(), false).is_err());
+        assert!(s.generated_at(2).unwrap().delivery.copied);
+        s.remember_edit(2, 2, "新编辑".into(), false).unwrap();
+        assert!(s.remember_edit(2, 1, "旧复制".into(), true).is_err());
+        assert!(!s.generated_at(2).unwrap().delivery.copied);
+        assert_eq!(
+            s.generated_at(2).unwrap().delivery.result.optimized_text,
+            "新编辑"
+        );
         assert!(s.input(None, None).is_err());
         assert!(s.input(Some(2), Some(" ".into())).is_err());
         assert_eq!(s.input(Some(2), Some("丙".into())).unwrap(), "丙");
-        let baseline = Baseline::capture(true);
+        let baseline = Baseline::capture(true, None);
         assert!(matches!(baseline, Baseline::Memory(_)));
-        assert!(baseline.deliver("正文").unwrap());
-        let changed = Baseline::capture(true);
+        assert!(baseline.deliver("正文", || Ok(())).unwrap());
+        let changed = Baseline::capture(true, None);
         *TEST_CLIPBOARD.lock().unwrap() = "新内容".into();
-        assert!(!changed.deliver("不可覆盖").unwrap());
-        assert!(!Baseline::System(None).deliver("无基准").unwrap());
+        assert!(!changed.deliver("不可覆盖", || Ok(())).unwrap());
+        assert!(!Baseline::System(None).deliver("无基准", || Ok(())).unwrap());
     }
 
     #[test]

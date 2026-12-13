@@ -1075,7 +1075,7 @@ struct PublicSettings {
     popup_error: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Delivered {
     optimized_text: String,
     questions: Vec<String>,
@@ -1225,10 +1225,12 @@ async fn begin_operation(
     } else if from_capture {
         clipboard_marker
     } else {
+        let sequence = capture::clipboard_sequence();
         tauri::async_runtime::spawn_blocking(clipboard::snapshot)
             .await
             .ok()
             .flatten()
+            .filter(|marker| marker.matches_sequence(sequence))
     };
     if !state.requests.revision.is_current(ticket)? {
         return Err("请求已取消或被新请求取代".into());
@@ -1410,8 +1412,8 @@ fn finish_manual_copy(
 
 /// 使用隔离进程在剪贴板锁内复核基准；不确定时只返回未复制。
 #[tauri::command]
-async fn auto_copy(
-    state: State<'_, AppState>,
+async fn auto_copy<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     ticket: u64,
     marker: Option<clipboard::Marker>,
     text: String,
@@ -1422,12 +1424,15 @@ async fn auto_copy(
     let Some(marker) = marker else {
         return Ok("skipped".into());
     };
-    // 锁住请求版本直到提交或跳过，避免旧请求在新请求之后覆盖剪贴板。
-    let copied = state
-        .requests
-        .revision
-        .if_current(ticket, || clipboard::copy_if_unchanged(marker, text))?
-        .unwrap_or(false);
+    // 只在派发子进程时核验并锁住票据，取消或快捷键无需等待系统剪贴板响应。
+    let copied = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        clipboard::copy_if_unchanged(marker, text, || {
+            state.requests.revision.dispatch_guard(ticket)
+        })
+    })
+    .await
+    .map_err(|_| "复制失败，请手动复制")??;
     Ok(if copied { "copied" } else { "skipped" }.into())
 }
 
@@ -1650,16 +1655,16 @@ pub fn run() {
             if testing {
                 return Ok(());
             }
-            let open =
-                tauri::menu::MenuItem::with_id(app, "open", "打开 Promptly", true, None::<&str>)?;
-            let quit = tauri::menu::MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = tauri::menu::Menu::with_items(app, &[&open, &quit])?;
-            let mut tray = tauri::tray::TrayIconBuilder::new()
+            let menu = popup::background::menu(app.handle())?;
+            let mut tray = tauri::tray::TrayIconBuilder::with_id("promptly")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_main_window(app),
-                    "quit" => app.exit(0),
-                    _ => {}
+                    "quit" => {
+                        popup::dismiss(app);
+                        app.exit(0);
+                    }
+                    event => popup::background::action(app, event),
                 });
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
@@ -1669,6 +1674,11 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == popup::background::LABEL {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
                 if window.label() == popup::LABEL {
                     api.prevent_close();
                     popup::dismiss(window.app_handle());
@@ -1690,7 +1700,10 @@ pub fn run() {
             popup::fit_selection,
             popup::selection_action,
             popup::optimize_selection,
+            popup::note_selection_edit,
             popup::copy_selection,
+            popup::background::background_notice,
+            popup::background::show_notice,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Promptly 失败");

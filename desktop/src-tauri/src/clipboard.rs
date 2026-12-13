@@ -48,7 +48,7 @@ pub struct Marker {
 impl Marker {
     /// 比较快捷键触发时的系统序列号，检测采集期间的剪贴板变化。
     pub fn matches_sequence(&self, sequence: Option<u32>) -> bool {
-        sequence == Some(self.sequence)
+        self.sequence != 0 && sequence == Some(self.sequence)
     }
 }
 
@@ -88,8 +88,12 @@ pub fn read(track_marker: bool) -> Result<(String, Option<Marker>), String> {
 }
 
 /// 仅在基准和锁内复核结果一致时写入；无法确认时返回跳过而非覆盖。
-pub fn copy_if_unchanged(marker: Marker, text: String) -> Result<bool, String> {
-    let result = execute(Request::Write { marker, text })?;
+pub fn copy_if_unchanged<G>(
+    marker: Marker,
+    text: String,
+    authorize: impl FnOnce() -> Result<G, String>,
+) -> Result<bool, String> {
+    let result = execute_guarded(Request::Write { marker, text }, authorize)?;
     match result.status.as_str() {
         "copied" => Ok(true),
         "changed" => Ok(false),
@@ -216,6 +220,14 @@ pub(crate) fn matches_test_station(expected: &std::ffi::OsStr) -> bool {
 }
 
 fn execute(request: Request) -> Result<Response, String> {
+    execute_guarded(request, || Ok(()))
+}
+
+/// 先准备请求，最后才取得调用方的版本锁。派发给写入线程后立即释放，避免等进程退出时卡住取消。
+fn execute_guarded<G>(
+    request: Request,
+    authorize: impl FnOnce() -> Result<G, String>,
+) -> Result<Response, String> {
     // 隔离 WebView 共享用户窗口站，一旦测试路径意外穿透替身，立即失败且绝不启动工作进程。
     #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
     assert!(!crate::private_clipboard(), "隔离桌面禁止读取真实剪贴板");
@@ -225,6 +237,7 @@ fn execute(request: Request) -> Result<Response, String> {
         if !matches_test_station(std::ffi::OsStr::new(station)) {
             return Err("测试窗口站不匹配".into());
         }
+        let _guard = authorize()?;
         let response = tests::isolated_worker(station, station, request);
         return if response.status == "error" {
             Err(response.error.unwrap_or_else(|| "剪贴板操作失败".into()))
@@ -234,6 +247,7 @@ fn execute(request: Request) -> Result<Response, String> {
     }
     let writing = matches!(&request, Request::Write { .. });
     let input = serde_json::to_vec(&request).map_err(|_| "剪贴板请求无效")?;
+    let guard = authorize()?;
     let mut child = Command::new(std::env::current_exe().map_err(|_| "剪贴板组件不可用")?)
         .arg(WORKER_ARG)
         .creation_flags(0x08000000)
@@ -245,6 +259,7 @@ fn execute(request: Request) -> Result<Response, String> {
     let mut stdin = child.stdin.take().ok_or("剪贴板组件不可用")?;
     let mut stdout = child.stdout.take().ok_or("剪贴板组件不可用")?;
     let writer = thread::spawn(move || stdin.write_all(&input));
+    drop(guard);
     let reader = thread::spawn(move || {
         let mut output = Vec::new();
         let _ = stdout
@@ -780,6 +795,10 @@ mod tests {
             sequence: 0,
             ..initial.clone()
         };
+        assert!(!zero_sequence.matches_sequence(Some(0)));
+        assert!(!initial.matches_sequence(None));
+        assert!(!initial.matches_sequence(Some(initial.sequence + 1)));
+        assert!(initial.matches_sequence(Some(initial.sequence)));
         assert!(!marker_matches(Some(&zero_sequence), Some(&zero_sequence)));
         let unknown_owner = Marker {
             owner: String::new(),

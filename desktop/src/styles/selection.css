@@ -1,6 +1,23 @@
 /* 无边框透明窗口。预留阴影空间，卡片高度独立于视口，避免原生窗口与页面互相撑大。 */
 :root.popup-window { background: transparent; }
 .popup-window body { overflow-x: hidden; }
+.background-notice {
+  margin: 8px;
+  padding: 11px 15px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  border-radius: 14px;
+  background: #22243d;
+  box-shadow: 0 3px 8px #16162e26;
+  color: #fff;
+  font-size: 14px;
+  line-height: 1.55;
+  animation: stream-in 120ms ease-out;
+}
+.background-notice .icon { color: #7ee5c6; }
+.background-notice.warning .icon { color: #ffd491; }
+.background-notice small { display: block; color: #d6d7ea; font-size: 12px; }
 .popup-frame { width: 100%; padding: 10px 12px 15px; display: flex; flex-direction: column; }
 .selection-card {
   min-height: 0;

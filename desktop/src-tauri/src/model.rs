@@ -142,6 +142,10 @@ pub fn parse_response(response: &Value) -> Result<Optimized, String> {
 
 /// 两家服务均从完整原始 JSON 反序列化，保留重复字段检测。
 fn parse_result(raw: &str) -> Result<Optimized, String> {
+    // serde 允许用位置数组反序列化结构体，协议只接受命名字段对象。
+    if !raw.trim_start().starts_with('{') {
+        return Err("模型结果必须为 JSON 对象，请重试".into());
+    }
     let result: Optimized = serde_json::from_str(raw).map_err(|_| "模型结果格式不正确，请重试")?;
     if result.optimized_text.trim().is_empty() {
         return Err("模型结果为空，请重试".into());
@@ -882,6 +886,7 @@ mod tests {
         assert!(parse_response(&json!({"status":"completed","output":[{"type":"message","content":[{"type":"refusal"}]}]})).is_err());
         for text in [
             "{}",
+            r#"["甲",[]]"#,
             "",
             "{\"optimized_text\":\"\",\"questions\":[]}",
             "{\"optimized_text\":\"前半段\\u0000后半段\",\"questions\":[]}",

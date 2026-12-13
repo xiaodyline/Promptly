@@ -88,6 +88,35 @@ pub(super) fn show(
     }
 }
 
+/// 在原选区所在屏幕的右下角显示短时状态，不移动前台焦点。
+pub(super) fn show_notice(window: &WebviewWindow, anchor: Anchor) -> Result<(), String> {
+    let monitor = window
+        .monitor_from_point(anchor.x.into(), anchor.y.into())
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .ok_or("无法确定显示器")?;
+    let area = monitor.work_area();
+    let px = |value: f64| (value * monitor.scale_factor()).ceil() as i32;
+    let w = px(312.).min(area.size.width as i32);
+    let h = px(88.).min(area.size.height as i32);
+    let x = area.position.x + (area.size.width as i32 - w - px(18.)).max(0);
+    let y = area.position.y + (area.size.height as i32 - h - px(12.)).max(0);
+    let hwnd = window.hwnd().map_err(|_| "提示窗口不可用")?;
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+        .map_err(|_| "无法显示提示".into())
+    }
+}
+
 /// 显示和隐藏都交给原生窗口，避免框架缓存的初始隐藏状态使后续隐藏被忽略。
 pub(super) fn hide(window: &WebviewWindow) {
     if let Ok(hwnd) = window.hwnd() {

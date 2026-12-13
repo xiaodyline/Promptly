@@ -86,19 +86,29 @@ export function playback(paint: (view: Display) => void, reduced: boolean) {
 }
 
 /** 两个窗口共享展示规则，各自保持当前请求和取消状态。 */
-export function useStreaming() {
+export function useStreaming(hidden = false) {
   const [view, paint] = useState<Display>(empty);
   const current = useRef<ReturnType<typeof playback> | null>(null);
+  const suspended = useRef(hidden);
+  const latest = useRef(empty);
+  useLayoutEffect(() => {
+    suspended.current = hidden;
+    if (!hidden) paint(latest.current);
+  }, [hidden]);
   useEffect(() => () => current.current?.dispose(), []);
   function reset() {
     current.current?.dispose();
     current.current = null;
+    latest.current = empty;
     paint(empty);
   }
   function begin() {
     reset();
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-    current.current = playback(paint, reduced);
+    current.current = playback(next => {
+      latest.current = next;
+      if (!suspended.current) paint(next);
+    }, reduced);
     return current.current;
   }
   return { ...view, begin, reset, skip: () => current.current?.skip() };

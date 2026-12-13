@@ -39,17 +39,19 @@ function mockDesktop() {
   window.isTauri = true;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
-    metadata: { currentWindow: { label: popup ? 'selection' : 'main' } },
+    metadata: { currentWindow: { label: location.search === '?notice' ? 'selection-status' : popup ? 'selection' : 'main' } },
     transformCallback: () => 1,
     async invoke(command, args) {
       switch (command) {
         case 'plugin:event|listen': case 'register_editor': return 1;
+        case 'background_notice': return {id: 91, revision: 4, history_warning: true, copied: false, failed: false, concise: false};
+        case 'show_notice': window.noticeShown = args.id === 91 && args.revision === 4; return;
         case 'plugin:event|unlisten': case 'note_editor_edit': case 'take_capture': case 'cancel_operation': return null;
         case 'set_popup_enabled': return args.enabled;
         case 'selection_snapshot': return { id: 7, maxHeight: longPopup ? 305 : 400, pinned: false, revision: 0 };
         case 'popup_opacity': return;
         case 'fit_selection': window.popupWidth=args.width; window.popupHeight = args.height; return;
-        case 'selection_action': return;
+        case 'selection_action': case 'note_selection_edit': return;
         case 'optimize_selection':
           if (location.search === '?popup-stream') {
             const text = '合成正文段落。'.repeat(90);
@@ -157,6 +159,16 @@ async function popupLayout(page, stage, controls) {
 const browser = await chromium.launch({ channel: process.env.PROMPTLY_TEST_BROWSER || 'msedge', headless: true });
 try {
   {
+    const {page,errors} = await createPage(browser,312,88);
+    await page.goto(origin+'/?notice');
+    await page.waitForFunction(()=>window.noticeShown);
+    assert.equal(await page.locator('textarea,button,.app-shell').count(),0);
+    assert.ok(await page.locator('.background-notice').evaluate(node=>node.getBoundingClientRect().bottom<=innerHeight));
+    await verifyLayout(page,312,'background');
+    assert.deepEqual(errors,[]);
+    await page.close();
+  }
+  {
     const {page,errors}=await createPage(browser,400,400);
     await page.goto(origin+'/?popup-stream');
     await page.getByRole('button',{name:'简洁',exact:true}).waitFor();
@@ -198,18 +210,18 @@ try {
     await page.evaluate(dark => { document.body.style.background = dark ? '#242840' : '#fff'; }, width === 340);
     await popupLayout(page, 'preview', ['简洁', '润色']);
     await button('润色').click();
-    await button('复制').waitFor();
+    await button('已复制').waitFor();
     await page.setViewportSize({width,height:400});
     await page.getByText('润色完成，已复制到剪贴板').waitFor();
-    await popupLayout(page, 'popup-result', ['固定浮窗','简洁', '重新润色', '复制']);
+    await popupLayout(page, 'popup-result', ['固定浮窗','简洁', '重新润色', '已复制']);
     assert.ok(await page.locator('.toast').evaluate(node=>node.getBoundingClientRect().bottom<=innerHeight));
-    await button('复制').click();
+    await button('已复制').click();
     await button('已复制').waitFor();
     await page.goto(origin + '/?popup-long');
     assert.equal(await page.locator('.popup-source').count(),0);
     await button('简洁').click();
-    await button('复制').waitFor();
-    await popupLayout(page, 'popup-long', ['重新润色', '复制']);
+    await button('已复制').waitFor();
+    await popupLayout(page, 'popup-long', ['重新润色', '已复制']);
     await button('重新润色').click();
     await page.getByText('润色完成，已复制到剪贴板').waitFor();
     assert.deepEqual(errors, []);

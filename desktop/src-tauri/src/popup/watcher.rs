@@ -91,6 +91,14 @@ fn schedule(app: AppHandle, id: u64, anchor: Anchor) {
     });
 }
 
+/// 托盘菜单关闭时前台会经过短暂切换。宽限期内更新基准，之后再切到其他应用即视为离开。
+fn left_window(base: &mut isize, foreground: isize, own: isize, restoring: bool) -> bool {
+    if foreground == own || (restoring && foreground != 0 && *base != own) {
+        *base = foreground;
+    }
+    foreground != 0 && foreground != *base
+}
+
 /// 开关关闭后下一轮立刻退出，无需注册全局键鼠钩子。只在手势边界取点，不记录移动轨迹。
 pub(super) async fn observe(app: AppHandle, watcher: u64) {
     let Some(own) = app
@@ -121,7 +129,11 @@ pub(super) async fn observe(app: AppHandle, watcher: u64) {
     let mut was_down = pressed(primary);
     let mut was_other = false;
     let mut gesture = Gesture::default();
-    let mut interacted = false;
+    let mut focus_base = 0;
+    let mut deferred_leave = false;
+    let mut previous = None;
+    let mut inner_press = false;
+    let mut grace = Instant::now();
     loop {
         tokio::time::sleep(Duration::from_millis(16)).await;
         let (probe, current) = {
@@ -136,7 +148,8 @@ pub(super) async fn observe(app: AppHandle, watcher: u64) {
                 session
                     .selection
                     .as_ref()
-                    .map(|s| (s.id, s.anchor.hwnd, s.pinned)),
+                    .filter(|s| !s.hidden)
+                    .map(|s| (s.id, s.anchor.hwnd, s.pinned, s.restored, s.phase)),
             )
         };
         let down = pressed(primary);
@@ -149,43 +162,59 @@ pub(super) async fn observe(app: AppHandle, watcher: u64) {
         let point = (started || released || outside_button)
             .then(cursor_target)
             .flatten();
-        if let Some((id, origin, pinned)) = current {
+        let own_point = point.is_some_and(|p| p.hwnd == own);
+        let outside = (started || outside_button) && !own_point;
+        if let Some((id, origin, pinned, restored, phase)) = current {
+            // 托盘找回后重新观察前台，不能把触发找回的鼠标操作当作外部新手势。
+            if previous != Some((id, restored)) {
+                previous = Some((id, restored));
+                focus_base = origin;
+                deferred_leave = false;
+                inner_press = false;
+                grace = Instant::now() + Duration::from_millis(if restored > 0 { 180 } else { 0 });
+                gesture = Gesture::default();
+            }
             let foreground = capture::foreground_window();
-            interacted |= foreground == own;
-            // 浮窗内由前端处理 Esc，避免输入法取消组词时误关闭。固定后保留本次结果。
-            let escape = !pinned && foreground == origin && pressed(VK_ESCAPE);
-            let left_window = foreground != own && (interacted || foreground != origin);
+            if started && own_point {
+                inner_press = true;
+            }
+            if released && inner_press {
+                // 保护按钮松手后、生成命令尚在 IPC 队列中的短暂间隔。
+                grace = Instant::now() + Duration::from_millis(100);
+                inner_press = false;
+            }
             if pinned {
                 gesture = Gesture::default();
                 continue;
             }
-            if escape || left_window {
+            let waiting = Instant::now() < grace;
+            let left = left_window(&mut focus_base, foreground, own, restored > 0 && waiting);
+            deferred_leave |= outside;
+            if (deferred_leave || left) && (phase != super::Phase::Idle || !waiting) {
+                popup.blur(&app, id);
+            } else if !waiting
+                && restored == 0
+                && foreground == origin
+                && focus_base == origin
+                && phase == super::Phase::Idle
+                && pressed(VK_ESCAPE)
+            {
                 if popup.clear(Some(id)).unwrap_or(false) {
                     hide_empty(&app);
                 }
                 gesture = Gesture::default();
-                interacted = false;
-                if !started {
-                    continue;
-                }
+                continue;
             }
         } else {
-            interacted = false;
+            previous = None;
         }
-
         if started || outside_button {
-            if point.is_some_and(|point| point.hwnd == own) {
+            if own_point {
                 gesture = Gesture::default();
                 continue;
             }
-            // 新按下只废弃探针，是否结束已有会话由失焦或显式关闭决定。
             if let Ok(mut session) = popup.lock() {
                 session.interrupt_probe();
-            }
-            if let Some((id, _, false)) = current
-                && popup.clear(Some(id)).unwrap_or(false)
-            {
-                hide_empty(&app);
             }
             gesture.down = point.filter(|target| started && external(target));
             if gesture.down.is_none() {
@@ -207,6 +236,17 @@ pub(super) async fn observe(app: AppHandle, watcher: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_follows_the_new_foreground_without_needing_a_popup_click() {
+        let mut base = 1;
+        assert!(!left_window(&mut base, 2, 4, true));
+        assert!(!left_window(&mut base, 3, 4, true));
+        assert!(!left_window(&mut base, 3, 4, false));
+        assert!(left_window(&mut base, 2, 4, false));
+        assert!(!left_window(&mut base, 4, 4, false));
+        assert!(left_window(&mut base, 3, 4, false));
+    }
 
     #[test]
     fn drag_or_double_click_only_in_one_window() {

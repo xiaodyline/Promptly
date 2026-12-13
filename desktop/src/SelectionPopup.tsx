@@ -7,11 +7,22 @@ import { message, type Feedback, type Mode, type Result } from './domain';
 import { Icon } from './Icon';
 import './styles/selection.css';
 
-type Selection = { id: number; opacity: number; pinned: boolean; revision: number; maxHeight?: number };
+type Generated = Delivery & { mode: Mode; version: number; edit?: number };
+type Selection = {
+  id: number; opacity: number; pinned: boolean; revision: number; maxHeight?: number;
+  hidden?: boolean; restored?: number; phase?: 'idle' | 'running' | 'committing';
+  mode?: Mode; preview?: string; error?: string; generated?: Generated;
+};
 type Action = 'pin' | 'unpin' | 'dismiss' | 'settings' | 'cancel';
 type Delivery = Result & { copied: boolean; copy_warning?: string };
 const modeLabel = (mode: Mode) => mode === 'enhance' ? '润色' : '简洁';
 type Task = Mode | 'copy' | 'cancel';
+
+function delivered(value: Delivery, mode: Mode): Feedback {
+  const status = value.copied ? modeLabel(mode) + '完成，已复制到剪贴板' : value.copy_warning ?? '请手动复制';
+  return { text: [status, value.history_warning].filter(Boolean).join('。'),
+    tone: value.copied && !value.history_warning ? 'success' : 'warning', copy: true };
+}
 
 /** 先监听再读取，覆盖 WebView 初始化期间的划词。旧响应不能复活已关闭的选区。 */
 export function SelectionPopup() {
@@ -49,21 +60,68 @@ export function SelectionPopup() {
 /** 首次只展示操作栏，后续按当前可见编辑稿继续改写。 */
 function SelectionCard({ selection }: { selection: Selection }) {
   const { id } = selection;
-  const stream = useStreaming();
+  const stream = useStreaming(selection.hidden);
   const [failed, setFailed] = useState<Mode | null>(null);
   const frame = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(selection.pinned);
-  const [result, setResult] = useState<(Result & { mode: Mode; version: number }) | null>(null);
-  const [task, setTask] = useState<Task | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [result, setResult] = useState<Generated | null>(selection.generated ?? null);
+  const [task, setTask] = useState<Task | null>(selection.phase && selection.phase !== 'idle' ? selection.mode ?? null : null);
+  const [copied, setCopied] = useState(!!selection.generated?.copied);
   const [notice, setNotice] = useState<Feedback | null>(null);
   const setError = (text:string) => setNotice(text ? {text, tone:'error'} : null);
   const operation = useRef(selection.revision);
-  const busy = useRef(false);
+  const edit = useRef(selection.generated?.edit ?? 0);
+  const busy = useRef(!!task);
   const generating = task === 'concise' || task === 'enhance';
+  const [recovering, setRecovering] = useState(!!task);
+  const [snapshotText, setSnapshotText] = useState(selection.preview ?? '');
+  const shown = recovering ? snapshotText : stream.text;
+
+  // 仅重载后的页面需要临时读取进度。原页面继续消费自己的 Channel，不重复提交。
+  useEffect(() => {
+    if (!recovering || selection.hidden) return;
+    let active = true;
+    let timer: number;
+    async function update() {
+      try {
+        const current = await invoke<Selection | null>('selection_snapshot');
+        if (!active || !current || current.id !== id || current.revision !== operation.current) return;
+        setSnapshotText(current.preview ?? '');
+        if (current.phase === 'idle') {
+          setResult(current.generated ?? null);
+          edit.current = current.generated?.edit ?? 0;
+          setCopied(!!current.generated?.copied);
+          if (current.error) {
+            setError(current.error);
+            setFailed(canRetry(current.error) ? current.mode ?? null : null);
+          } else if (current.generated) setNotice(delivered(current.generated, current.generated.mode));
+          busy.current = false;
+          setTask(null);
+          setRecovering(false);
+          return;
+        }
+      } catch { /* 恢复途中短暂的 IPC 故障不应清空稿件。 */ }
+      if (active) timer = window.setTimeout(update, 200);
+    }
+    void update();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [recovering, selection.hidden, id]);
+
+  // 从托盘找回时，即使原 Toast 已消失也要能知道为何未复制或为何中断。
+  useEffect(() => {
+    if (selection.hidden || selection.phase !== 'idle' || selection.revision !== operation.current) return;
+    if (selection.error) {
+      setError(selection.error);
+      setFailed(canRetry(selection.error) ? selection.mode ?? null : null);
+    } else if (selection.generated && selection.generated.version === selection.revision
+        && (selection.generated.copied || selection.generated.copy_warning)) {
+      setNotice(delivered(selection.generated, selection.generated.mode));
+    }
+  }, [selection.restored, selection.hidden]);
 
   const compact = !result && !task;
   useLayoutEffect(() => {
+    if (selection.hidden) return;
     const card = frame.current!;
     let lastHeight = 0;
     function fit() {
@@ -77,7 +135,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
     const observer = new ResizeObserver(fit);
     observer.observe(card);
     return () => observer.disconnect();
-  }, [id, compact]);
+  }, [id, compact, selection.hidden, selection.restored]);
 
   async function act(action: Action) {
     try {
@@ -107,7 +165,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
     try {
       if (next === 'copy' && result) {
         const feedback = await invoke<Pick<Result, 'history_warning'>>('copy_selection', {
-          id, version: result.version, text: result.optimized_text,
+          id, version: result.version, edit: edit.current, text: result.optimized_text,
         });
         if (revision !== operation.current) return;
         setCopied(true);
@@ -119,10 +177,10 @@ function SelectionCard({ selection }: { selection: Selection }) {
           ...(result && { version:result.version, draft:result.optimized_text }) });
         if (revision !== operation.current) return;
         preview.finish(value.optimized_text);
+        edit.current = 0;
+        setCopied(value.copied);
         setResult({ ...value, mode: next, version:revision });
-        const status = value.copied ? modeLabel(next) + '完成，已复制到剪贴板' : value.copy_warning ?? '请手动复制';
-        setNotice({ text:[status, value.history_warning].filter(Boolean).join('。'),
-          tone:value.copied && !value.history_warning ? 'success' : 'warning', copy:true });
+        setNotice(delivered(value, next));
       }
     } catch (reason) {
       if (revision === operation.current) {
@@ -137,10 +195,20 @@ function SelectionCard({ selection }: { selection: Selection }) {
 
   async function cancel() {
     // 先让迟到的 Promise 失效，后端确认取消后才允许再次提交。
-    ++operation.current;
+    const before = operation.current++;
     stream.reset();
+    setRecovering(false);
     setTask('cancel');
-    await act('cancel');
+    try {
+      await invoke('selection_action', { id, action: 'cancel', revision: operation.current });
+    } catch (reason) {
+      // 提交已赢得竞态时取回后端最终结果，不能把已复制的本轮误报为已取消。
+      operation.current = before;
+      setError(message(reason));
+      setTask(task);
+      setRecovering(true);
+      return;
+    }
     busy.current = false;
     setTask(null);
   }
@@ -168,7 +236,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
         </button>
         {buttons}
       </header>}
-      {(result || generating || stream.text) && <div className={'popup-result' + (stream.text ? ' streaming' : '') + (stream.finishing ? ' settling' : '')}>
+      {(result || generating || shown) && <div className={'popup-result' + (shown ? ' streaming' : '') + (stream.finishing ? ' settling' : '')}>
         {result && <div className="popup-draft">
         <label htmlFor="popup-result"><Icon name="spark" size={16} />{modeLabel(result.mode)}结果</label>
         <textarea id="popup-result" aria-label="优化结果" readOnly={!!task} rows={3}
@@ -177,6 +245,9 @@ function SelectionCard({ selection }: { selection: Selection }) {
           onChange={(event) => {
             stream.skip();
             setFailed(null);
+            // 同步只保留本轮内存草稿。序号保护快速输入，编辑本身不保存历史。
+            void invoke('note_selection_edit', { id, version: result.version, edit: ++edit.current,
+              text: event.target.value }).catch(() => {});
             setResult({ ...result, optimized_text: event.target.value });
             setCopied(false);
             setError('');
@@ -185,7 +256,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
           <strong>待确认</strong>{result.questions.map((question, index) => <p key={index}>{question}</p>)}
         </div>}
         </div>}
-        {stream.text && <StreamPreview {...stream} />}
+        {shown && <StreamPreview {...stream} text={shown} />}
       </div>}
       {!compact && <footer className="popup-footer">
         {generating || task === 'cancel' ? <>
@@ -199,7 +270,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
               disabled={!!task || !result?.optimized_text.trim()} onClick={() => void run(mode)}>
               <Icon name={mode} size={16} />{mode === 'enhance' ? '重新润色' : '简洁'}
             </button>)}
-          {result && <button className={copied ? 'secondary popup-copy copied' : 'primary popup-copy'}
+          {result && <button className={copied ? 'secondary popup-copy copied' : 'primary popup-copy'} title={copied ? '再次复制当前正文' : '复制当前正文'}
             onClick={() => void run('copy')} disabled={!!task || !result.optimized_text.trim()}>
             <Icon name={task === 'copy' ? 'loader' : copied ? 'check' : 'copy'} size={15} />
             {task === 'copy' ? '复制中…' : copied ? '已复制' : '复制'}
