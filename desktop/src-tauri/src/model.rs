@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// 提供商决定请求地址、模型目录和凭据槽，禁止前端传入任意地址。
@@ -203,10 +204,25 @@ pub async fn configured(
         original,
         mode,
     )?;
+    send(client_for(p)?, endpoint(p), key, p, body).await
+}
+
+/// 两个窗口共享同一服务的空闲连接。客户端不持有请求正文或默认凭据。
+fn client_for(provider: Provider) -> Result<&'static reqwest::Client, String> {
+    static OPENAI: OnceLock<reqwest::Client> = OnceLock::new();
+    static DEEPSEEK: OnceLock<reqwest::Client> = OnceLock::new();
+    let slot = match provider {
+        Provider::OpenAI => &OPENAI,
+        Provider::DeepSeek => &DEEPSEEK,
+    };
+    if let Some(client) = slot.get() {
+        return Ok(client);
+    }
+    // 首次并发时只保留一个连接池。创建失败不持久化，下一次明确提交仍可重试。
     let client = api_client_builder()
         .build()
         .map_err(|_| "无法创建网络连接")?;
-    send(&client, endpoint(p), key, p, body).await
+    Ok(slot.get_or_init(|| client))
 }
 
 // 统一生产请求的网络策略；测试只覆盖地址和代理，不更改策略本身。
@@ -214,6 +230,7 @@ fn api_client_builder() -> reqwest::ClientBuilder {
     // 307/308 可携带原请求正文转发；不允许用户提示词被自动发往其他地址。
     reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
+        .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
 }
 
@@ -288,6 +305,82 @@ fn decode(provider: Provider, value: &Value) -> Result<Optimized, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn persistent_connection_sends_each_request_once_with_current_key() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let first = client_for(Provider::OpenAI).unwrap();
+        assert!(std::ptr::eq(first, client_for(Provider::OpenAI).unwrap()));
+        assert!(!std::ptr::eq(
+            first,
+            client_for(Provider::DeepSeek).unwrap()
+        ));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/responses", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut calls = 0;
+            // 前两次必须共用套接字。服务端明确关闭后，第三次请求才应建立新连接。
+            for count in [2, 1] {
+                let (socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(socket);
+                for n in 0..count {
+                    calls += 1;
+                    let mut headers = String::new();
+                    while !headers.ends_with("\r\n\r\n") {
+                        assert!(reader.read_line(&mut headers).unwrap() > 0);
+                    }
+                    let headers = headers.to_lowercase();
+                    assert!(
+                        headers.contains(&format!("authorization: bearer fixture-{calls}\r\n"))
+                    );
+                    let len: usize = headers
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    let mut body = vec![0; len];
+                    reader.read_exact(&mut body).unwrap();
+                    let value: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(
+                        value["input"][1]["content"],
+                        r#"{"original_request":"相同原文"}"#
+                    );
+                    let response=json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":json!({"optimized_text":format!("结果{calls}"),"questions":[]}).to_string()}]}]}).to_string();
+                    let connection = if n + 1 == count {
+                        "close"
+                    } else {
+                        "keep-alive"
+                    };
+                    write!(reader.get_mut(),"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n{response}",response.len()).unwrap();
+                }
+            }
+            calls
+        });
+        // 明确绕过系统代理，保证合成输入只发到测试监听器。
+        let client = api_client_builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap();
+        for n in 1..=3 {
+            let result = optimize_at(
+                &client,
+                &url,
+                &format!("fixture-{n}"),
+                "model",
+                "相同原文",
+                "concise",
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.optimized_text, format!("结果{n}"));
+        }
+        assert_eq!(server.join().unwrap(), 3);
+    }
 
     #[test]
     fn provider_contracts() {
