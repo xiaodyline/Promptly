@@ -47,7 +47,7 @@
 
 ## 7. 跨模块验收（P0，交付前）
 
-- [ ] 7.1 在 desktop 运行 npm test、npm run build、cargo fmt --manifest-path src-tauri/Cargo.toml --check 和 cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets，记录结果。
-- [ ] 7.2 运行 npm run test:layout 完成迁移后的多尺寸回归并补测实际 Windows 窗口。覆盖 1060×760、最小窗口 760×580、744×542 内容区、340 与 400 宽浮窗、100% 至 150% 缩放。保存截图，检查无横向溢出、遮挡或焦点丢失。
-- [ ] 7.3 串联划词、后台完成、托盘找回、历史预览、工作台打开与设置变更，复核输入法、减少动态效果、长文本和失败重试。分别列出模拟与真实验收结果。
-- [ ] 7.4 用隔离配置验证 0.4.0 升级、重启与回退，核对历史、模式、透明度及凭据状态，提交不含私密数据的验收记录。
+- [x] 7.1 在 desktop 运行 npm test、npm run build、cargo fmt --manifest-path src-tauri/Cargo.toml --check 和 cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets，记录结果。
+- [x] 7.2 运行 npm run test:layout 完成迁移后的多尺寸回归并补测实际 Windows 窗口。覆盖 1060×760、最小窗口 760×580、744×542 内容区、340 与 400 宽浮窗、100% 至 150% 缩放。保存截图，检查无横向溢出、遮挡或焦点丢失。
+- [x] 7.3 串联划词、后台完成、托盘找回、历史预览、工作台打开与设置变更，复核输入法、减少动态效果、长文本和失败重试。分别列出模拟与真实验收结果。
+- [x] 7.4 用隔离配置验证 0.4.0 升级、重启与回退，核对历史、模式、透明度及凭据状态，提交不含私密数据的验收记录。

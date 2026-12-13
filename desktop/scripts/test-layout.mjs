@@ -52,11 +52,24 @@ function mockDesktop() {
         case 'history_count': return history.length;
         case 'set_popup_auto_copy': case 'set_history_enabled':
         case 'set_popup_enabled': return args.enabled;
-        case 'selection_snapshot': return { id: 7, maxHeight: longPopup ? 305 : 400, pinned: false, revision: 0 };
+        case 'selection_snapshot':
+          if(location.search==='?popup-restored') {
+            const row=JSON.parse(sessionStorage.getItem('completed'));
+            return {id:7,revision:1,phase:'idle',restored:1,generated:{version:1,mode:row.mode,
+              optimized_text:row.result,questions:row.questions,copied:false,copy_warning:'剪贴板已变化，请手动复制'}};
+          }
+          return { id: 7, maxHeight: longPopup ? 305 : 400, pinned: false, revision: 0 };
         case 'popup_opacity': return;
         case 'fit_selection': window.popupWidth=args.width; window.popupHeight = args.height; return;
         case 'selection_action': case 'note_selection_edit': return;
         case 'optimize_selection':
+          if (location.search==='?popup-chain') {
+            if(!args.input.activation) throw new Error('没收到按下时的基准');
+            await new Promise(resolve=>{window.completeHidden=resolve;});
+            const row={...sample,result:'后台生成，保留……',mode:args.input.mode};
+            sessionStorage.setItem('completed',JSON.stringify(row));
+            return {copied:false,optimized_text:row.result,questions:row.questions,copy_warning:'剪贴板已变化，请手动复制'};
+          }
           if (location.search === '?popup-stream') {
             const text = '合成正文段落。'.repeat(90);
             // 一整个网络包到达后也必须分帧呈现，不能先显示完整编辑稿再倒退。
@@ -88,6 +101,7 @@ function mockDesktop() {
         case 'auto_copy': return 'skipped';
         case 'copy_result': case 'copy_selection': return { history_warning: null };
         case 'list_history':
+          if(location.search==='?chain') return {items:[JSON.parse(sessionStorage.getItem('completed'))],matched:1,total:1,next_before:null};
           if (args.query === '长文本') return { items: [{ ...sample, model: 'x'.repeat(400), original: 'X'.repeat(600) }], next_before: null };
           return { items: history, total:history.length, matched:history.length, next_before: null };
         case 'delete_history':
@@ -213,6 +227,34 @@ try {
     assert.deepEqual(errors,[]);
     await page.close();
     console.log('突发长文逐帧预览和交付检查通过');
+  }
+  // 串联同一条合成记录。后台与托盘只模拟 IPC，Rust 另测实际会话和菜单状态转换。
+  {
+    const {page,errors}=await createPage(browser,400,400);
+    const button=name=>page.getByRole('button',{name,exact:true});
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.goto(origin+'/?popup-chain');
+    await button('增强').click({delay:80});
+    await page.waitForFunction(()=>!!window.completeHidden);
+    await page.evaluate(()=>{document.body.hidden=true;window.completeHidden();});
+    await page.waitForFunction(()=>!!sessionStorage.getItem('completed'));
+    await page.goto(origin+'/?popup-restored');
+    await page.getByText('剪贴板已变化，请手动复制').waitFor();
+    assert.equal(await page.locator('textarea').inputValue(),'后台生成，保留……');
+    await page.setViewportSize({width:1060,height:760});
+    await page.goto(origin+'/?chain');
+    await button('历史记录').click();
+    await page.getByText('后台生成，保留……').waitFor();
+    await button('在工作台打开').click();
+    await button('历史保存已开启').click();
+    await page.getByRole('switch').click();
+    await page.getByText('已关闭',{exact:true}).waitFor();
+    await button('工作台').click();
+    assert.equal(await page.getByLabel('优化结果',{exact:true}).inputValue(),'后台生成，保留……');
+    await button('历史保存已关闭').waitFor();
+    assert.deepEqual(errors,[]);
+    await page.close();
+    console.log('划词、模拟后台与托盘恢复、历史打开及设置切换通过');
   }
   for (const width of [400, 340]) {
     const { page, errors } = await createPage(browser, width, 188);
