@@ -173,8 +173,13 @@ mod tests {
         format!("data: {value}\r\n\r\n")
     }
     fn make_stream(provider: Provider) -> String {
-        let mut stream = String::from(": ping\r\n\r\n");
         let raw = r#"{"questions":["另问"],"optimized_text":"你好\uD83D\uDE42世界"}"#;
+        stream_for(provider, raw)
+    }
+
+    /// 同一份样例结果逐字符封装成两种服务的事件，推理占位符必须与正文隔离。
+    fn stream_for(provider: Provider, raw: &str) -> String {
+        let mut stream = String::from(": ping\r\n\r\n");
         if provider == Provider::OpenAI {
             stream +=
                 &frame(json!({"type":"response.reasoning_summary_text.delta","delta":"不要展示"}));
@@ -197,6 +202,61 @@ mod tests {
             stream += "data: [DONE]\n\n";
         }
         stream
+    }
+
+    #[test]
+    fn replay_both_modes_and_protocols_for_all_cases() {
+        use crate::model::{Effort, payload};
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../../evaluation/cases.json")).unwrap();
+        let mut events = include_str!("../../../evaluation/runs/intent-v4.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let start = events.next().unwrap();
+        assert_eq!(start["event"], "run_started");
+        assert_eq!(cases.len(), 13);
+        assert_eq!(start["case_count"], cases.len());
+        for case in cases {
+            for mode in ["concise", "enhance"] {
+                let request = events.next().unwrap();
+                let response = events.next().unwrap();
+                assert_eq!(request["event"], "request_started");
+                assert_eq!(response["event"], "request_completed");
+                assert_eq!(request["input"], case["input"]);
+                for event in [&request, &response] {
+                    assert_eq!(event["id"], case["id"]);
+                    assert_eq!(event["mode"], mode);
+                }
+                // 旧记录只用于检查请求原文、正文和追问的传输保真度，不能衡量新模型的生成质量。
+                let input = case["input"].as_str().unwrap();
+                let expected: Optimized =
+                    serde_json::from_value(response["result"].clone()).unwrap();
+                for p in [Provider::OpenAI, Provider::DeepSeek] {
+                    let body = payload(p, Effort::Medium, p.models()[0], input, mode).unwrap();
+                    let items = if p == Provider::OpenAI {
+                        "input"
+                    } else {
+                        "messages"
+                    };
+                    let data: Value =
+                        serde_json::from_str(body[items][1]["content"].as_str().unwrap()).unwrap();
+                    assert_eq!(data, json!({"original_request": input}));
+                    assert_eq!(body["stream"], true);
+                    let raw = stream_for(p, &response["result"].to_string());
+                    let mut decoder = Decoder::new(p);
+                    let mut shown = String::new();
+                    let result = raw
+                        .as_bytes()
+                        .chunks(7)
+                        .find_map(|part| decoder.push(part, &mut |s| shown.push_str(s)).unwrap())
+                        .unwrap();
+                    assert_eq!(result, expected);
+                    assert_eq!(shown, expected.optimized_text);
+                }
+            }
+        }
+        assert_eq!(events.next().unwrap()["event"], "run_completed");
+        assert!(events.next().is_none());
     }
 
     #[test]

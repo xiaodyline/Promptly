@@ -362,83 +362,153 @@ fn decode(provider: Provider, value: &Value) -> Result<Optimized, String> {
 mod tests {
     use super::*;
 
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    /// 回环监听器只读取固定合成请求。返回不同编号，避免把本地缓存误当成复用。
+    fn accept_fixture(listener: &TcpListener) -> BufReader<TcpStream> {
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        BufReader::new(socket)
+    }
+
+    fn reply_fixture(reader: &mut BufReader<TcpStream>, calls: usize, close: bool) {
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert!(reader.read_line(&mut headers).unwrap() > 0);
+        }
+        let headers = headers.to_lowercase();
+        assert!(headers.contains(&format!("authorization: bearer fixture-{calls}\r\n")));
+        let len: usize = headers
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut body = vec![0; len];
+        reader.read_exact(&mut body).unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            value["input"][1]["content"],
+            r#"{"original_request":"相同原文"}"#
+        );
+        let text = json!({"optimized_text":format!("结果{calls}"),"questions":[]}).to_string();
+        let event = json!({"type":"response.completed","response":{"status":"completed",
+            "output":[{"type":"message","content":[{"type":"output_text","text":text}]}]}});
+        let data = format!("data: {event}\n\n");
+        let connection = if close { "close" } else { "keep-alive" };
+        // 单次写出，避免多次小写入叠加 TCP 延迟确认，干扰本地测量。
+        let packet = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n{data}",
+            data.len()
+        );
+        reader.get_mut().write_all(packet.as_bytes()).unwrap();
+    }
+
+    /// 明确绕过系统代理，保证合成输入只发到测试监听器。
+    fn fixture_client() -> reqwest::Client {
+        api_client_builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap()
+    }
+
+    async fn verify_request(client: &reqwest::Client, url: &str, n: usize) {
+        let result = optimize_at(
+            client,
+            url,
+            &format!("fixture-{n}"),
+            "model",
+            "相同原文",
+            "concise",
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.optimized_text, format!("结果{n}"));
+    }
+
     #[tokio::test]
     async fn persistent_connection_sends_each_request_once_with_current_key() {
-        use std::io::{BufRead, BufReader, Read, Write};
         let first = client_for(Provider::OpenAI).unwrap();
         assert!(std::ptr::eq(first, client_for(Provider::OpenAI).unwrap()));
         assert!(!std::ptr::eq(
             first,
             client_for(Provider::DeepSeek).unwrap()
         ));
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/responses", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
-            let mut calls = 0;
             // 前两次必须共用套接字。服务端明确关闭后，第三次请求才应建立新连接。
-            for count in [2, 1] {
-                let (socket, _) = listener.accept().unwrap();
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
-                let mut reader = BufReader::new(socket);
-                for n in 0..count {
-                    calls += 1;
-                    let mut headers = String::new();
-                    while !headers.ends_with("\r\n\r\n") {
-                        assert!(reader.read_line(&mut headers).unwrap() > 0);
-                    }
-                    let headers = headers.to_lowercase();
-                    assert!(
-                        headers.contains(&format!("authorization: bearer fixture-{calls}\r\n"))
-                    );
-                    let len: usize = headers
-                        .lines()
-                        .find_map(|l| l.strip_prefix("content-length: "))
-                        .unwrap()
-                        .parse()
-                        .unwrap();
-                    let mut body = vec![0; len];
-                    reader.read_exact(&mut body).unwrap();
-                    let value: Value = serde_json::from_slice(&body).unwrap();
-                    assert_eq!(
-                        value["input"][1]["content"],
-                        r#"{"original_request":"相同原文"}"#
-                    );
-                    let response=json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":json!({"optimized_text":format!("结果{calls}"),"questions":[]}).to_string()}]}]}).to_string();
-                    let response = format!(
-                        "data: {{\"type\":\"response.completed\",\"response\":{response}}}\n\n"
-                    );
-                    let connection = if n + 1 == count {
-                        "close"
-                    } else {
-                        "keep-alive"
-                    };
-                    write!(reader.get_mut(),"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n{response}",response.len()).unwrap();
+            let mut pooled = accept_fixture(&listener);
+            reply_fixture(&mut pooled, 1, false);
+            reply_fixture(&mut pooled, 2, true);
+            drop(pooled);
+            reply_fixture(&mut accept_fixture(&listener), 3, true);
+        });
+        let client = fixture_client();
+        for n in 1..=3 {
+            verify_request(&client, &url, n).await;
+        }
+        server.join().unwrap();
+    }
+
+    /// 交替测量两种策略，复用组先预热一次。机器负载会影响耗时，只断言连接和每次响应的正确性。
+    #[tokio::test]
+    async fn loopback_connection_latency() {
+        use std::time::Instant;
+        const N: usize = 100;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/responses", listener.local_addr().unwrap());
+        // 每对调换顺序，服务端按约定读取指定套接字，意外重连或未发请求时测试失败。
+        let order = (0..N).flat_map(|i| [i % 2 == 0, i % 2 != 0]).enumerate();
+        let expected = order.clone();
+        let server = std::thread::spawn(move || {
+            let mut pooled = accept_fixture(&listener);
+            reply_fixture(&mut pooled, 0, false);
+            for (index, fresh) in expected {
+                if fresh {
+                    reply_fixture(&mut accept_fixture(&listener), index + 1, false);
+                } else {
+                    reply_fixture(&mut pooled, index + 1, false);
                 }
             }
-            calls
         });
-        // 明确绕过系统代理，保证合成输入只发到测试监听器。
-        let client = api_client_builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(4))
-            .build()
-            .unwrap();
-        for n in 1..=3 {
-            let result = optimize_at(
-                &client,
-                &url,
-                &format!("fixture-{n}"),
-                "model",
-                "相同原文",
-                "concise",
-            )
-            .await
-            .unwrap();
-            assert_eq!(result.optimized_text, format!("结果{n}"));
+        let pooled = fixture_client();
+        verify_request(&pooled, &url, 0).await;
+        let mut rebuilt = Vec::new();
+        let mut fresh_tcp = Vec::new();
+        let mut reused = Vec::new();
+        for (index, fresh) in order {
+            let start = Instant::now();
+            if fresh {
+                let client = fixture_client();
+                let request_start = Instant::now();
+                verify_request(&client, &url, index + 1).await;
+                let end = Instant::now();
+                fresh_tcp.push((end - request_start).as_micros());
+                rebuilt.push((end - start).as_micros());
+            } else {
+                verify_request(&pooled, &url, index + 1).await;
+                reused.push(start.elapsed().as_micros());
+            }
         }
-        assert_eq!(server.join().unwrap(), 3);
+        server.join().unwrap();
+        // 使用最近秩，只打印汇总指标。fresh_tcp 不含客户端构造，仍包括请求序列化与响应校验。
+        for (strategy, mut samples) in [
+            ("rebuilt", rebuilt),
+            ("fresh_tcp", fresh_tcp),
+            ("reused", reused),
+        ] {
+            assert_eq!(samples.len(), N);
+            samples.sort_unstable();
+            println!(
+                "{}",
+                json!({"strategy":strategy,"n":N,"p50_us":samples[N.div_ceil(2) - 1],"p95_us":samples[(95 * N).div_ceil(100) - 1]})
+            );
+        }
     }
 
     #[test]
