@@ -1,3 +1,4 @@
+import { Toasts } from './Feedback';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { Section } from './domain';
@@ -52,11 +53,6 @@ export default function App() {
   const feedback = section === 'workspace' ? workspace.feedback : section === 'settings' ? config.feedback : null;
   const connection = config.ready ? config.saved?.model : config.connection;
 
-  function dismissNotice() {
-    if (section === 'workspace') workspace.setNotice('');
-    else config.dismissNotice();
-  }
-
   return <div className="app-shell">
     <header className="topbar">
       <div className="bar-content">
@@ -69,7 +65,7 @@ export default function App() {
             </button>)}
         </nav>
         <button className={config.ready ? 'connection ready' : 'connection'}
-          title={config.ready ? `当前模型 · ${connection}，点击管理连接` : config.connection}
+          title={config.ready ? `${config.saved?.provider} · ${connection}，点击管理连接` : config.connection}
           onClick={() => navigate('settings')}>
           <span className="dot" /><span className="connection-name">{connection}</span><Icon name="arrow" size={14} />
         </button>
@@ -83,11 +79,7 @@ export default function App() {
         {config.loadError && <div className="notice error" role="alert">
           <Icon name="alert" /><span>读取配置失败，{config.loadError}</span><button onClick={config.retry}>重新读取</button>
         </div>}
-        {feedback && <div role="status" className={`notice ${feedback.tone}`}>
-          <Icon name={feedback.tone === 'success' ? 'check' : feedback.tone === 'info' ? 'info' : 'alert'} />
-          <span>{feedback.text}</span>
-          <button onClick={dismissNotice} aria-label="关闭提示"><Icon name="close" size={16} /></button>
-        </div>}
+        <Toasts value={feedback} />
         {section === 'workspace' && <Workspace state={workspace} settings={config.saved}
           shortcutError={config.shortcutError} ask={ask} onSettings={() => navigate('settings')} />}
         {section === 'history' && <HistoryView enabled={config.saved?.history_enabled} history={history}

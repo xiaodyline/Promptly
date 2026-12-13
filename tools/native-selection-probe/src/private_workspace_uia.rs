@@ -83,11 +83,18 @@ unsafe fn descendants(
     unsafe {
         let cache = automation.CreateCacheRequest()?;
         cache.AddProperty(UIA_NamePropertyId)?;
-        root.FindAllBuildCache(
-            TreeScope_Descendants,
-            &automation.CreateTrueCondition()?,
-            &cache,
-        )
+        // WebView 正在切换可访问性树时会短暂返回 UIA_E_ELEMENTNOTAVAILABLE。
+        // 只重试读取，不重复提交点击、写入等有副作用的操作。
+        let condition = automation.CreateTrueCondition()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match root.FindAllBuildCache(TreeScope_Descendants, &condition, &cache) {
+                Err(e) if e.code().0 as u32 == 0x80040201 && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                result => return result,
+            }
+        }
     }
 }
 
@@ -230,16 +237,18 @@ unsafe fn verify_popup(
             Ok(IsWindowVisible(window).as_bool().then_some(window))
         })?;
         let popup = automation.ElementFromHandle(hwnd)?;
-        wait_for("未看到浮窗选区", || {
-            find(automation, &popup, "浮窗专用的合成选区。")
+        wait_for("未看到浮窗操作栏", || {
+            find_button(automation, &popup, "润色")
         })?;
-        if find_editor(automation, &popup, "优化结果")?.is_some() {
-            return Err(error("划词预览自动发起了优化"));
+        if find(automation, &popup, "浮窗专用的合成选区。")?.is_some()
+            || find_editor(automation, &popup, "优化结果")?.is_some()
+        {
+            return Err(error("操作栏泄露原文或提前生成"));
         }
         let mut initial = RECT::default();
         GetWindowRect(hwnd, &mut initial)?;
-        find_button(automation, &popup, "增强")?
-            .ok_or_else(|| error("浮窗缺少增强按钮"))?
+        find_button(automation, &popup, "润色")?
+            .ok_or_else(|| error("浮窗缺少润色按钮"))?
             .Invoke()?;
         let editor = wait_for("浮窗未收到模拟结果", || {
             find_editor(automation, &popup, "优化结果")
@@ -254,15 +263,18 @@ unsafe fn verify_popup(
             GetWindowRect(hwnd, &mut expanded)?;
             Ok((expanded.bottom - expanded.top > initial.bottom - initial.top).then_some(()))
         })?;
+        wait_for("未收到自动复制反馈", || {
+            find(automation, &popup, "润色完成，已复制到剪贴板")
+        })?;
         editor.SetValue(&BSTR::from("仅在浮窗中修改的正文"))?;
         find_button(automation, &popup, "复制")?
             .ok_or_else(|| error("浮窗缺少复制按钮"))?
             .Invoke()?;
-        wait_for("未看到浮窗的复制失败状态", || {
-            find(automation, &popup, "测试环境禁止复制")
+        wait_for("未看到浮窗的手动复制反馈", || {
+            find(automation, &popup, "已复制到剪贴板")
         })?;
         if editor.CurrentValue()? != "仅在浮窗中修改的正文" {
-            return Err(error("复制失败后浮窗编辑丢失"));
+            return Err(error("复制后浮窗编辑丢失"));
         }
         find_button(automation, &popup, "关闭浮窗")?
             .ok_or_else(|| error("浮窗缺少关闭按钮"))?
@@ -277,6 +289,13 @@ unsafe fn verify_popup(
         if find_editor(automation, &popup, "优化结果")?.is_some() {
             return Err(error("再次划词残留旧结果"));
         }
+        wait_for("未找到简洁按钮", || {
+            find_button(automation, &popup, "简洁")
+        })?
+        .Invoke()?;
+        wait_for("未找到简洁结果", || {
+            find_editor(automation, &popup, "优化结果")
+        })?;
         toggle(automation, &popup, "固定浮窗")?;
         wait_for("未进入固定状态", || {
             find(automation, &popup, "取消固定")
@@ -294,11 +313,11 @@ unsafe fn verify_popup(
             find(automation, main, "划词浮窗已开启")
         })?;
         trigger.Invoke()?;
-        wait_for("再次开启后未出现未固定的预览", || {
+        wait_for("再次开启后未出现操作栏", || {
             if !IsWindowVisible(hwnd).as_bool() {
                 return Ok(None);
             }
-            find(automation, &popup, "固定浮窗")
+            find(automation, &popup, "润色")
         })?;
         find_button(automation, &popup, "关闭浮窗")?
             .ok_or_else(|| error("浮窗未恢复关闭按钮"))?
@@ -306,7 +325,7 @@ unsafe fn verify_popup(
         wait_for("再次关闭失败", || {
             Ok((!IsWindowVisible(hwnd).as_bool()).then_some(()))
         })?;
-        println!("真实浮窗合成选区、手动生成、展开、编辑、复制失败、固定、关停与重新开启通过");
+        println!("真实浮窗合成选区、手动生成、展开、编辑、内存复制、固定、关停与重新开启通过");
         Ok(())
     }
 }
@@ -421,19 +440,10 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
             let settings =
                 find_button(&automation, &root, "设置")?.ok_or_else(|| error("未找到设置入口"))?;
             settings.Invoke()?;
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let model = loop {
-                if let Some(pattern) = find_editor(&automation, &root, "模型")? {
-                    break pattern;
-                }
-                if Instant::now() >= deadline {
-                    return Err(error("未找到模型设置输入框"));
-                }
-                std::thread::sleep(Duration::from_millis(150));
-            };
-            model.SetValue(&BSTR::from("promptly-synthetic-test-model"))?;
-            let save = find_button(&automation, &root, "保存设置")?
-                .ok_or_else(|| error("未找到设置保存按钮"))?;
+            // 新装已选推荐型号，只通过下拉配置保存，禁止注入自由文本。
+            let save = wait_for("未找到设置保存按钮", || {
+                find_button(&automation, &root, "保存设置")
+            })?;
             save.Invoke()?;
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
@@ -493,10 +503,10 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
                 std::thread::sleep(Duration::from_millis(100));
             }
             println!("真实界面快捷键冲突提示与更换成功");
-            // 先关闭旧提示，确保下面看到的是本次等价组合保存的实际响应。
-            find_button(&automation, &root, "关闭提示")?
-                .ok_or_else(|| error("未找到提示关闭按钮"))?
-                .Invoke()?;
+            // 普通反馈自动消失，第二次保存前等待旧提示到期。
+            if find_button(&automation, &root, "关闭提示")?.is_some() {
+                return Err(error("提示仍要求手动关闭"));
+            }
             let deadline = Instant::now() + Duration::from_secs(5);
             while find(&automation, &root, "快捷键已更新")?.is_some() {
                 if Instant::now() >= deadline {
@@ -648,18 +658,18 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
             copy.Invoke()?;
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                if find(&automation, &root, "测试环境禁止复制")?.is_some() {
+                if find(&automation, &root, "已复制优化正文")?.is_some() {
                     break;
                 }
                 if Instant::now() >= deadline {
-                    return Err(error("未显示注入的复制失败"));
+                    return Err(error("未收到内存复制反馈"));
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
             if result.CurrentValue()? != "模拟整理后的需求" {
-                return Err(error("复制失败后结果未保留"));
+                return Err(error("复制后结果未保留"));
             }
-            println!("真实 WebView 合成生成、待确认项、撤销和复制失败保留通过；未调用网络");
+            println!("真实 WebView 合成生成、待确认项、撤销和内存复制通过；未调用网络");
             Ok(())
         })();
         CoUninitialize();

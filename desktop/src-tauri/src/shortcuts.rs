@@ -195,6 +195,7 @@ mod tests {
         let state = AppState {
             store: Store::open(std::path::Path::new(":memory:")).unwrap(),
             credentials: Arc::new(credentials::WindowsCredentials::default()),
+            deepseek: Arc::new(credentials::WindowsCredentials::deepseek()),
             requests: RequestCoordinator::default(),
             shortcut_error: Mutex::new(Some("旧状态".into())),
             shortcut_update: Mutex::new(()),
@@ -240,6 +241,7 @@ mod tests {
         let state = AppState {
             store: Store::open(std::path::Path::new(":memory:")).unwrap(),
             credentials: Arc::new(credentials::WindowsCredentials::default()),
+            deepseek: Arc::new(credentials::WindowsCredentials::deepseek()),
             requests: RequestCoordinator::default(),
             shortcut_error: Mutex::new(None),
             shortcut_update: Mutex::new(()),
@@ -286,6 +288,7 @@ mod tests {
         let state = AppState {
             store: Store::open(std::path::Path::new(":memory:")).unwrap(),
             credentials: Arc::new(credentials::WindowsCredentials::default()),
+            deepseek: Arc::new(credentials::WindowsCredentials::deepseek()),
             requests: RequestCoordinator::default(),
             shortcut_error: Mutex::new(None),
             shortcut_update: Mutex::new(()),

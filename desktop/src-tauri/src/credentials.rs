@@ -27,6 +27,14 @@ impl Default for WindowsCredentials {
 }
 
 impl WindowsCredentials {
+    /// 保留原 OpenAI 目标以免升级时搬运或暴露密钥。
+    pub fn deepseek() -> Self {
+        Self {
+            service: "Promptly.DeepSeek".into(),
+            account: ACCOUNT.into(),
+        }
+    }
+
     fn entry(&self) -> Result<keyring::Entry, String> {
         keyring::Entry::new(&self.service, &self.account).map_err(|_| "安全存储不可用".into())
     }

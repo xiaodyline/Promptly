@@ -16,10 +16,10 @@ struct Rect {
 }
 
 /// 让卡片左侧靠近松手处。下方放不下时优先上翻，最后限制到当前屏幕的可用区内。
-fn bounds(anchor: Anchor, work: Rect, scale: f64, css_height: f64) -> Rect {
+fn bounds(anchor: Anchor, work: Rect, scale: f64, css_width: f64, css_height: f64) -> Rect {
     let px = |value: f64| (value * scale).ceil() as i32;
-    let width = px(WIDTH).min(work.width);
-    let height = px(css_height.clamp(100.0, 600.0)).min(work.height);
+    let width = px(css_width.clamp(240.0, WIDTH)).min(work.width);
+    let height = px(css_height.clamp(48.0, 600.0)).min(work.height);
     let right = work.x + work.width - width;
     let bottom = work.y + work.height - height;
     let gap = px(5.0);
@@ -39,8 +39,13 @@ fn bounds(anchor: Anchor, work: Rect, scale: f64, css_height: f64) -> Rect {
 }
 
 /// 直接使用不激活的窗口定位，避免 Windows 把键盘焦点和选区移到新弹出的 WebView。
-pub(super) fn show(window: &WebviewWindow, anchor: Anchor, height: f64) -> Result<(), String> {
-    if !height.is_finite() || height <= 0.0 {
+pub(super) fn show(
+    window: &WebviewWindow,
+    anchor: Anchor,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if !width.is_finite() || !height.is_finite() || height <= 0.0 {
         return Err("浮窗高度无效".into());
     }
     let monitor = window
@@ -56,7 +61,7 @@ pub(super) fn show(window: &WebviewWindow, anchor: Anchor, height: f64) -> Resul
         width: area.size.width as i32,
         height: area.size.height as i32,
     };
-    let rect = bounds(anchor, work, monitor.scale_factor(), height);
+    let rect = bounds(anchor, work, monitor.scale_factor(), width, height);
     let hwnd = window.hwnd().map_err(|_| "浮窗不可用")?;
     unsafe {
         SetWindowPos(
@@ -94,7 +99,9 @@ mod tests {
             height: 1040,
         };
         let point = |x, y| Anchor { hwnd: 7, x, y };
-        let top = bounds(point(-1919, -100), work, 1.5, 180.0);
+        let small = bounds(point(-1, 939), work, 1.0, 288.0, 68.0);
+        assert_eq!((small.width, small.height, small.x), (288, 68, -288));
+        let top = bounds(point(-1919, -100), work, 1.5, WIDTH, 180.0);
         assert_eq!(
             top,
             Rect {
@@ -104,11 +111,11 @@ mod tests {
                 height: 270
             }
         );
-        let bottom = bounds(point(-2, 937), work, 1.5, 360.0);
+        let bottom = bounds(point(-2, 937), work, 1.5, WIDTH, 360.0);
         assert_eq!(bottom.x + bottom.width, 0);
         assert!(bottom.y + bottom.height < 937);
         for (x, y) in [(-1900, -110), (-200, 1000), (-950, 430)] {
-            let rect = bounds(point(x, y), work, 2.0, 800.0);
+            let rect = bounds(point(x, y), work, 2.0, WIDTH, 800.0);
             assert_eq!(rect.height, work.height);
             assert!(rect.x >= work.x && rect.x + rect.width <= 0);
             assert!(rect.y >= work.y && rect.y + rect.height <= 940);

@@ -1,3 +1,4 @@
+import { Help } from './Feedback';
 import { useRef, type KeyboardEvent } from 'react';
 import { Icon } from './Icon';
 import type { Ask } from './ConfirmDialog';
@@ -90,7 +91,7 @@ export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
             <Icon name={choice} size={16} />{modeLabel(choice)}
           </button>)}
       </div>
-      <p className="mode-description">{mode === 'concise' ? '删去冗余，保留关键信息' : '修正错字，让表达更清晰'}</p>
+      <Help label="优化方式说明">简洁会纠错、去冗余并调整语序。增强还会梳理任务顺序，补充原文要求的必要核验。</Help>
       <button className="reset-button" disabled={!state.canReset} onClick={askReset}>
         <Icon name="reset" size={16} />清空工作台
       </button>
@@ -131,7 +132,7 @@ export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
             {busy ? <Icon name="loader" size={32} /> : <img src="/result-empty.svg" alt="" />}
             <strong>{busy ? label : '优化结果将在这里显示'}</strong>
             {canCancel && <span>可随时取消本次请求</span>}
-            {!busy && <span>生成后可直接编辑和复制</span>}
+
           </div>}
         </div>
         <Questions items={questions} />
@@ -165,14 +166,9 @@ export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
           <Icon name="history" size={16} />{settings.history_enabled ? '历史保存已开启' : '历史保存已关闭'}
         </button>}
       </div>
-      <details className="privacy-note">
-        <summary>
-          <Icon name="lock" size={15} />
-          <span>快捷键在选区不可读时使用当前剪贴板，内容可能过期，并可能立即发送到 OpenAI。取消无法撤回已发送内容。工作台结果满足条件时会自动复制并覆盖剪贴板。</span>
-          <span className="more">详细说明<Icon name="arrow" size={13} /></span>
-        </summary>
-        <p>已识别的受保护控件不会触发读取或发送。部分控件可能无法识别。OpenAI 可能按其 API 数据政策保留部分内容。历史默认关闭。关闭窗口后应用驻留托盘。</p>
-      </details>
+      <div className="privacy-link">发送与复制
+        <Help label="发送与复制说明">快捷键在选区不可读时使用当前剪贴板，内容可能过期，并可能立即发送到 {settings?.provider ?? 'OpenAI'}。取消无法撤回已发送内容。工作台和浮窗在满足条件时会自动复制并覆盖剪贴板。已识别的受保护控件不会读取。{settings?.provider ?? 'OpenAI'} 可能按其 API 数据政策保留部分内容。历史默认关闭。关闭窗口后应用驻留托盘。</Help>
+      </div>
     </footer>
   </>;
 }

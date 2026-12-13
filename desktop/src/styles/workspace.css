@@ -11,7 +11,6 @@
 .segmented button { min-height: 32px; padding: 5px 16px; color: #5b6176; font-weight: 550; border-radius: 8px; }
 .segmented button:hover { color: var(--accent); }
 .segmented .selected { color: var(--accent); background: white; box-shadow: 0 1px 4px #30346718; font-weight: 650; }
-.mode-description { font-size: 13px; color: var(--muted); }
 .reset-button { margin-left: auto; color: var(--muted); padding: 7px 9px; }
 .reset-button:hover:not(:disabled) { color: var(--danger); background: #fcebef; }
 
@@ -133,12 +132,6 @@
   background: #fff;
   font: 550 12px "Segoe UI", sans-serif;
 }
-.privacy-note { font-size: 12px; color: var(--quiet); line-height: 1.75; }
-.privacy-note summary { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; list-style: none; }
-.privacy-note summary > .icon { margin-top: 3px; }
-.privacy-note .more { flex: none; color: var(--accent); display: inline-flex; gap: 3px; align-items: center; margin-left: auto; }
-.privacy-note[open] .more .icon { transform: rotate(90deg); }
-.privacy-note p { padding-left: 23px; padding-top: 6px; }
 @media (max-width: 880px), (max-height: 650px) {
   .editor-card { min-height: 248px; }
   .editor-tools { min-height: 58px; padding-block: 9px; }
@@ -146,17 +139,15 @@
   .card-title { min-height: 50px; padding-block: 10px; }
   .workspace-toolbar { gap: 10px; }
   .segmented button { min-height: 29px; padding: 4px 12px; }
-  .mode-description, .reset-button { font-size: 12px; }
+  .reset-button { font-size: 12px; }
   .editing-area textarea { padding-block: 13px; font-size: 14px; }
   .result-placeholder img { width: 96px; margin-bottom: 4px; }
   .workspace-footer { gap: 7px; }
-  .privacy-note { line-height: 1.6; }
   .candidate { align-items: flex-start; padding-block: 11px; }
   .workspace-page:has(.candidate) .editing-area,
   .workspace-page:has(.candidate) textarea { min-height: 92px; }
 }
 @media (max-width: 740px) {
-  .mode-description { display: none; }
   .key-tip { display: none; }
   .candidate { flex-direction: column; align-items: stretch; }
   .candidate .inline-actions { justify-content: flex-end; }

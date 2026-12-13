@@ -1,16 +1,22 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useRef, useState } from 'react';
-import { message, type Feedback, type PublicSettings, type Settings } from './domain';
+import { message, type Feedback, type PublicSettings, type Settings, type Provider, type Effort } from './domain';
 
 type Write = 'settings' | 'shortcut' | 'popup' | 'saveKey' | 'deleteKey';
-const empty: Settings = { model: '', shortcut: '', history_enabled: false, popup_enabled: false };
+const empty: Settings = { provider: 'OpenAI', opacity: 95, profiles: {
+  OpenAI: { model: '', effort: 'medium' }, DeepSeek: { model: '', effort: 'medium' },
+}, model: '', shortcut: '', history_enabled: false, popup_enabled: false };
 
 /** 分开管理落盘配置和本次草稿。工作台仅使用已确认的值，未保存的 Key 不进入普通配置。 */
 export function useSettings() {
   const [saved, setSaved] = useState<Settings | null>(null);
-  const [edits, setEdits] = useState<Partial<Settings>>({});
+  const [edits, setEdits] = useState<Partial<Settings> & { effort?: Effort }>({});
   const [keyInput, setKeyInput] = useState('');
-  const [keyConfigured, setKeyConfigured] = useState<boolean | null>(null);
+  const [keys, setKeys] = useState<Partial<Record<Provider, boolean>>>({});
+  const [catalog, setCatalog] = useState<PublicSettings['catalog']>({ OpenAI: [], DeepSeek: [] });
+  const [opacity, setOpacity] = useState<number>();
+  const opacityQueue = useRef(Promise.resolve());
+  const opacityVersion = useRef(0);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
   const [popupError, setPopupError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -27,7 +33,8 @@ export function useSettings() {
     void invoke<PublicSettings>('get_settings').then((data) => {
       if (disposed) return;
       setSaved(data.settings);
-      if (version === credentialVersion.current) setKeyConfigured(data.key_configured);
+      setCatalog(data.catalog);
+      if (version === credentialVersion.current) setKeys(data.keys);
       setShortcutError(data.shortcut_error);
       setPopupError(data.popup_error);
     }).catch((error) => { if (!disposed) setLoadError(message(error)); });
@@ -39,11 +46,41 @@ export function useSettings() {
     setAttempt((previous) => previous + 1);
   }
 
-  const draft = { ...empty, ...saved, ...edits };
-  const dirty = !!saved && (draft.model !== saved.model || draft.history_enabled !== saved.history_enabled);
+  const provider = edits.provider ?? saved?.provider ?? 'OpenAI';
+  const profile = saved?.profiles[provider] ?? empty.profiles[provider];
+  const draft = { ...empty, ...saved, ...profile, ...edits };
+  const keyConfigured = keys[provider] ?? null;
+  const models = catalog[provider];
+  const valid = models.includes(draft.model);
+  function chooseProvider(next: Provider) {
+    setKeyInput('');
+    setEdits(({ history_enabled, shortcut }) => ({
+      ...(history_enabled !== undefined && { history_enabled }), ...(shortcut !== undefined && { shortcut }), provider: next,
+    }));
+  }
+
+  // 预览只修改背景，提交按顺序落盘。旧回复不能回滚用户后续的拖动。
+  function adjustOpacity(value: number, commit: boolean) {
+    setOpacity(value);
+    const version = ++opacityVersion.current;
+
+    opacityQueue.current = opacityQueue.current.then(async () => {
+      // 丢弃积压的预览，不丢已确认的保存。避免旧预览在新值之后到达。
+      if (!commit && version !== opacityVersion.current) return;
+      try {
+        await invoke('popup_opacity', { value, commit });
+        if (commit) setSaved(old => old && { ...old, opacity: value });
+      } catch (error) {
+        if (commit && version === opacityVersion.current) setFeedback({ text: message(error), tone: 'error' });
+      } finally {
+        if (commit && version === opacityVersion.current) setOpacity(undefined);
+      }
+    });
+  }
+  const dirty = !!saved && (provider !== saved.provider || draft.effort !== profile.effort || draft.model !== saved.model || draft.history_enabled !== saved.history_enabled);
   const shortcutDirty = !!saved && draft.shortcut !== saved.shortcut;
 
-  function edit(patch: Partial<Settings>) {
+  function edit(patch: Partial<Settings> & { effort?: Effort }) {
     setEdits((previous) => ({ ...previous, ...patch }));
     setFeedback(null);
   }
@@ -66,14 +103,15 @@ export function useSettings() {
   }
 
   function saveSettings() {
-    if (!saved) return;
+    if (!saved || !valid) return;
     return write('settings', async () => {
       const value = await invoke<Settings>('save_settings', {
-        model: draft.model, historyEnabled: draft.history_enabled,
+        provider, effort: draft.effort, model: draft.model, historyEnabled: draft.history_enabled,
       });
-      setSaved((current) => current && { ...current, model: value.model, history_enabled: value.history_enabled });
+      setSaved((current) => current && { ...current, provider: value.provider, profiles: value.profiles, model: value.model, history_enabled: value.history_enabled });
       setEdits((latest) => {
         const remaining = { ...latest };
+        if (latest.effort === draft.effort) delete remaining.effort;
         if (latest.model === draft.model) delete remaining.model;
         if (latest.history_enabled === draft.history_enabled) delete remaining.history_enabled;
         return remaining;
@@ -107,19 +145,19 @@ export function useSettings() {
   }
 
   function saveKey() {
-    if (!keyInput.trim()) return;
+    if (!saved || !keyInput.trim()) return;
     return write('saveKey', async () => {
       // 提交立即清掉表单中的值，失败也不回填。后续输入属于下一次操作。
       setKeyInput('');
       try {
-        await invoke('save_key', { key: keyInput });
+        await invoke('save_key', { provider, key: keyInput });
       } catch (error) {
         // 即使 IPC 意外回显参数也不将本次密钥展示到提示中。
         if (message(error).includes(keyInput.trim())) throw '无法安全保存 API Key';
         throw error;
       }
       credentialVersion.current++;
-      setKeyConfigured(true);
+      setKeys(old => ({ ...old, [provider]: true }));
     }, 'API Key 已安全保存。');
   }
 
@@ -127,17 +165,18 @@ export function useSettings() {
     if (!keyConfigured) return;
     return write('deleteKey', async () => {
       setKeyInput('');
-      await invoke('delete_key');
+      await invoke('delete_key', { provider });
       credentialVersion.current++;
-      setKeyConfigured(false);
+      setKeys(old => ({ ...old, [provider]: false }));
     }, 'API Key 已删除。');
   }
 
   const connection = loadError ? '读取失败' : !saved ? '正在读取配置' :
-    !keyConfigured ? '配置 API Key' : !saved.model.trim() ? '配置模型' : '已配置';
-  const ready = !!(saved?.model.trim() && keyConfigured);
+    !keys[saved.provider] ? '配置 API Key' : !catalog[saved.provider].includes(saved.model) ? '配置模型' : '已配置';
+  const ready = connection === '已配置';
 
   return {
+    models, valid, chooseProvider, adjustOpacity, opacity: opacity ?? saved?.opacity ?? 95,
     saved, draft, edit, dirty, shortcutDirty, saving, feedback, shortcutError, popupError, loadError,
     retry, connection, ready, keyConfigured, keyInput, setKeyInput,
     saveSettings, saveShortcut, setPopupEnabled, saveKey, deleteKey, dismissNotice: () => setFeedback(null),

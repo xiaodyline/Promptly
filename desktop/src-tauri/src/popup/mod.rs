@@ -2,7 +2,7 @@
 mod placement;
 mod watcher;
 
-use crate::{AppState, Delivered, RequestCoordinator, generate, show_main_window};
+use crate::{AppState, Delivered, RequestCoordinator, request_generation, show_main_window};
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -39,6 +39,7 @@ struct Anchor {
 #[derive(Clone, Serialize)]
 pub(super) struct Selection {
     id: u64,
+    #[serde(skip)]
     text: String,
     pinned: bool,
     revision: u64,
@@ -51,6 +52,7 @@ pub(super) struct Selection {
 /// 每次生成只能回写本条历史。未开启历史时仍允许显式复制。
 #[derive(Clone)]
 struct Generated {
+    version: u64,
     history_id: Option<i64>,
 }
 
@@ -272,22 +274,52 @@ pub(super) fn dismiss(app: &AppHandle) {
     }
 }
 
-/// 只向本机浮窗返回活跃选区，读取快照不会开始优化或保存历史。
+/// 主窗专用。预览不落盘，失败时广播旧值以恢复已固定的浮窗。
 #[tauri::command]
-pub(super) fn selection_snapshot(popup: State<'_, Popup>) -> Result<Option<Selection>, String> {
-    Ok(popup.lock()?.selection.clone())
+pub(super) fn popup_opacity(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    value: u8,
+    commit: bool,
+) -> Result<(), String> {
+    if !(80..=100).contains(&value) {
+        return Err("不透明度超出范围".into());
+    }
+    if commit && let Err(error) = state.store.save_opacity(value) {
+        let _ = app.emit_to(LABEL, "promptly-opacity", state.store.settings()?.opacity);
+        return Err(error);
+    }
+    let _ = app.emit_to(LABEL, "promptly-opacity", value);
+    Ok(())
 }
 
-/// 前端渲染完原文后才显示，后续根据内容高度重新避让屏幕边缘。
+/// 仅返回界面元数据，原文留在 Rust 会话中。
+#[tauri::command]
+pub(super) fn selection_snapshot(
+    popup: State<'_, Popup>,
+    state: State<'_, AppState>,
+) -> Result<Option<serde_json::Value>, String> {
+    let opacity = state.store.settings()?.opacity;
+    let session = popup.lock()?;
+    Ok(session.selection.as_ref().map(|selection| {
+        serde_json::json!({
+            "id":selection.id, "pinned":selection.pinned,
+            "revision":selection.revision, "opacity":opacity
+        })
+    }))
+}
+
+/// 前端测量操作栏后才显示，后续根据内容高度重新避让屏幕边缘。
 #[tauri::command]
 pub(super) fn fit_selection(
     window: WebviewWindow,
     popup: State<'_, Popup>,
     id: u64,
+    width: f64,
     height: f64,
 ) -> Result<(), String> {
     let anchor = popup.lock()?.current(id)?.anchor;
-    placement::show(&window, anchor, height)
+    placement::show(&window, anchor, width, height)
 }
 
 #[derive(Deserialize)]
@@ -333,7 +365,79 @@ pub(super) fn selection_action(
     Ok(())
 }
 
-/// 只使用当前选区的内存原文，不接收来自浮窗的任意原文，也不会建立自动复制基准。
+/// 绑定生成版本，拒绝同一选区内来自旧正文的重试或复制。
+impl Selection {
+    fn generated_at(&self, version: u64) -> Result<&Generated, String> {
+        self.generated
+            .as_ref()
+            .filter(|g| g.version == version)
+            .ok_or_else(|| EXPIRED.into())
+    }
+    fn input(&self, version: Option<u64>, draft: Option<String>) -> Result<String, String> {
+        match (version, draft) {
+            (None, None) if self.generated.is_none() => Ok(self.text.clone()),
+            (Some(v), Some(text)) if !text.trim().is_empty() => {
+                self.generated_at(v)?;
+                Ok(text)
+            }
+            _ => Err("请使用当前非空正文重新生成".into()),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct PopupResult {
+    #[serde(flatten)]
+    result: Delivered,
+    copied: bool,
+    copy_warning: Option<String>,
+}
+
+/// 隔离桌面只操作进程内合成内容，基准和写入始终走同一路径。
+#[cfg(any(test, all(debug_assertions, feature = "private-desktop-test")))]
+static TEST_CLIPBOARD: Mutex<String> = Mutex::new(String::new());
+#[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+pub(super) fn test_copy(text: &str) -> Result<(), &'static str> {
+    *TEST_CLIPBOARD.lock().map_err(|_| "测试复制失败")? = text.into();
+    Ok(())
+}
+enum Baseline {
+    System(Option<crate::clipboard::Marker>),
+    #[cfg(any(test, all(debug_assertions, feature = "private-desktop-test")))]
+    Memory(String),
+}
+
+impl Baseline {
+    fn capture(testing: bool) -> Self {
+        if testing {
+            #[cfg(any(test, all(debug_assertions, feature = "private-desktop-test")))]
+            return Self::Memory(TEST_CLIPBOARD.lock().unwrap().clone());
+            #[cfg(not(any(test, all(debug_assertions, feature = "private-desktop-test"))))]
+            return Self::System(None);
+        }
+        Self::System(crate::clipboard::popup_snapshot())
+    }
+    fn deliver(self, text: &str) -> Result<bool, String> {
+        crate::clipboard::validate_output(text)?;
+        match self {
+            Self::System(None) => Ok(false),
+            Self::System(Some(marker)) => {
+                crate::clipboard::copy_if_unchanged(marker, text.to_owned())
+            }
+            #[cfg(any(test, all(debug_assertions, feature = "private-desktop-test")))]
+            Self::Memory(before) => {
+                let mut current = TEST_CLIPBOARD.lock().unwrap();
+                if *current != before {
+                    return Ok(false);
+                }
+                *current = text.into();
+                Ok(true)
+            }
+        }
+    }
+}
+
+/// 首次仅取本地选区，后续仅取明确提交的编辑稿。基准采集和条件写入均离开 UI 线程。
 #[tauri::command]
 pub(super) async fn optimize_selection(
     app: AppHandle,
@@ -342,29 +446,59 @@ pub(super) async fn optimize_selection(
     id: u64,
     mode: String,
     revision: u64,
-) -> Result<Delivered, String> {
+    version: Option<u64>,
+    draft: Option<String>,
+) -> Result<PopupResult, String> {
     let (ticket, original) = {
         let mut session = popup.lock()?;
         let selection = session.current(id)?;
+        let input = selection.input(version, draft)?;
         selection.advance(revision)?;
-        (
-            popup.requests.start(&state.store)?.0,
-            selection.text.clone(),
-        )
+        (popup.requests.start(&state.store)?.0, input)
     };
-    let result = generate(&state, &popup.requests, ticket, original, mode).await?;
-    {
-        // 生成完成和界面接收之间也可能发生关闭或取消，禁止迟到的结果接管正文复制。
+    // 在读取剪贴板之前固定提供商和档位，避免并发保存把原文发往另一服务。
+    let settings = state.store.settings()?;
+    let testing = popup.testing;
+    let baseline = tauri::async_runtime::spawn_blocking(move || Baseline::capture(testing))
+        .await
+        .map_err(|_| "无法检查剪贴板")?;
+    let pending =
+        request_generation(&state, &popup.requests, ticket, original, mode, settings).await?;
+    let handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let popup = handle.state::<Popup>();
+        let state = handle.state::<AppState>();
+        // 一律先锁会话再核对票据，与取消和更换选区的锁顺序一致。
         let mut session = popup.lock()?;
         let selection = session.current(id)?;
-        if revision != selection.revision {
-            return Err(EXPIRED.into());
+        if selection.revision != revision {
+            return Err(EXPIRED.to_string());
         }
-        selection.generated = Some(Generated {
-            history_id: result.history_id,
-        });
-    }
-    if result.history_id.is_some() {
+        popup
+            .requests
+            .revision
+            .if_current(ticket, || {
+                let result = pending.commit(&state.store);
+                selection.generated = Some(Generated {
+                    version: revision,
+                    history_id: result.history_id,
+                });
+                let (copied, copy_warning) = match baseline.deliver(&result.optimized_text) {
+                    Ok(true) => (true, None),
+                    Ok(false) => (false, Some("剪贴板已变化或无法确认，请手动复制".into())),
+                    Err(e) => (false, Some(e)),
+                };
+                Ok(PopupResult {
+                    result,
+                    copied,
+                    copy_warning,
+                })
+            })?
+            .ok_or_else(|| EXPIRED.into())
+    })
+    .await
+    .map_err(|_| "无法交付结果")??;
+    if result.result.history_id.is_some() {
         let _ = app.emit_to("main", "promptly-popup-action", "history");
     }
     Ok(result)
@@ -378,14 +512,9 @@ pub(super) async fn copy_selection(
     popup: State<'_, Popup>,
     id: u64,
     text: String,
+    version: u64,
 ) -> Result<crate::CopyFeedback, String> {
-    let history_id = popup
-        .lock()?
-        .current(id)?
-        .generated
-        .as_ref()
-        .ok_or("请先生成结果")?
-        .history_id;
+    let history_id = popup.lock()?.current(id)?.generated_at(version)?.history_id;
     let feedback = crate::copy_body(&state, text, history_id).await?;
     if history_id.is_some() && feedback.history_warning.is_none() {
         let _ = app.emit_to("main", "promptly-popup-action", "history");
@@ -401,6 +530,33 @@ mod tests {
         x: 1,
         y: 2,
     };
+
+    #[test]
+    fn current_edit_only_and_private_clipboard() {
+        let mut session = Session {
+            enabled: true,
+            ..Default::default()
+        };
+        assert!(session.publish(session.version, POINT, "甲".into()));
+        let s = session.selection.as_mut().unwrap();
+        assert_eq!(s.input(None, None).unwrap(), "甲");
+        assert!(!serde_json::to_string(&s).unwrap().contains("甲"));
+        s.generated = Some(Generated {
+            version: 2,
+            history_id: Some(8),
+        });
+        assert!(s.generated_at(1).is_err());
+        assert!(s.input(None, None).is_err());
+        assert!(s.input(Some(2), Some(" ".into())).is_err());
+        assert_eq!(s.input(Some(2), Some("丙".into())).unwrap(), "丙");
+        let baseline = Baseline::capture(true);
+        assert!(matches!(baseline, Baseline::Memory(_)));
+        assert!(baseline.deliver("正文").unwrap());
+        let changed = Baseline::capture(true);
+        *TEST_CLIPBOARD.lock().unwrap() = "新内容".into();
+        assert!(!changed.deliver("不可覆盖").unwrap());
+        assert!(!Baseline::System(None).deliver("无基准").unwrap());
+    }
 
     #[test]
     fn late_probe_and_previous_window_cannot_modify_new_selection() {
@@ -420,6 +576,7 @@ mod tests {
     #[test]
     fn popup_has_no_access_to_credentials_history_or_main_requests() {
         for cmd in [
+            "popup_opacity",
             "get_settings",
             "save_key",
             "delete_key",

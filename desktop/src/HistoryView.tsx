@@ -1,3 +1,5 @@
+import { Help, Toasts } from './Feedback';
+import { useMemo } from 'react';
 import { Icon } from './Icon';
 import { modeLabel, type HistoryItem } from './domain';
 import type { HistoryState } from './useHistory';
@@ -27,6 +29,7 @@ export function formatHistoryTime(value: string) {
 /** 搜索仅作用于本机原文与结果。清空始终作用于全部历史，确认时明确该范围。 */
 export function HistoryView({ enabled, history, ask, onOpen, onSettings }: Props) {
   const { items, query, phase, next, error, deleting, deleteError } = history;
+  const notice = useMemo(() => deleteError ? { tone: 'error' as const, text: deleteError } : null, [deleteError]);
 
   function confirmRemoval(item?: HistoryItem) {
     ask({
@@ -51,12 +54,12 @@ export function HistoryView({ enabled, history, ask, onOpen, onSettings }: Props
       </button>
     </div>
     <div className="history-info">
-      <span>仅保存在本机，删除不保证安全擦除底层残留。</span>
+      <Help label="历史存储说明">仅保存在本机，删除不保证安全擦除底层残留。</Help>
       {enabled !== undefined && <button className="text-button" onClick={onSettings}>
         {enabled ? '历史保存已开启' : '历史保存已关闭'}
       </button>}
     </div>
-    {deleteError && <div className="notice error" role="alert">{deleteError}</div>}
+    <Toasts value={notice} />
     <div className="history-list panel" aria-busy={phase === 'initial' || phase === 'more' || deleting}>
       {phase === 'initial' && <div className="empty" role="status">正在读取历史…</div>}
       {phase === 'ready' && !items.length && <div className="empty">

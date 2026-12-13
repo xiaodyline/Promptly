@@ -1,17 +1,27 @@
+import { Toasts } from './Feedback';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { message, modeLabel, modes, type Mode, type Result } from './domain';
+import { message, type Feedback, type Mode, type Result } from './domain';
 import { Icon } from './Icon';
 import './styles/selection.css';
 
-type Selection = { id: number; text: string; pinned: boolean; revision: number };
+type Selection = { id: number; opacity: number; pinned: boolean; revision: number };
 type Action = 'pin' | 'unpin' | 'dismiss' | 'settings' | 'cancel';
+type Delivery = Result & { copied: boolean; copy_warning?: string };
+const modeLabel = (mode: Mode) => mode === 'enhance' ? '润色' : '简洁';
 type Task = Mode | 'copy' | 'cancel';
 
 /** 先监听再读取，覆盖 WebView 初始化期间的划词。旧响应不能复活已关闭的选区。 */
 export function SelectionPopup() {
   const [selection, setSelection] = useState<Selection | null>(null);
+  useEffect(() => {
+    let active = true;
+    const subscription = listen<number>('promptly-opacity', ({payload}) => {
+      if (active) setSelection(old => old && { ...old, opacity:payload });
+    });
+    return () => { active = false; void subscription.then(stop => stop()).catch(() => {}); };
+  }, []);
   useEffect(() => {
     let disposed = false;
     let revision = 0;
@@ -37,41 +47,36 @@ export function SelectionPopup() {
   return selection && <SelectionCard key={selection.id} selection={selection} />;
 }
 
-/** 小窗只展示本次选区。生成和复制都必须由用户点击，模式按钮始终基于原文重试。 */
+/** 首次只展示操作栏，后续按当前可见编辑稿继续改写。 */
 function SelectionCard({ selection }: { selection: Selection }) {
-  const { id, text } = selection;
+  const { id } = selection;
   const frame = useRef<HTMLDivElement>(null);
-  const preview = useRef<HTMLParagraphElement>(null);
-  const [expandable, setExpandable] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   const [pinned, setPinned] = useState(selection.pinned);
-  const [result, setResult] = useState<(Result & { mode: Mode }) | null>(null);
+  const [result, setResult] = useState<(Result & { mode: Mode; version: number }) | null>(null);
   const [task, setTask] = useState<Task | null>(null);
   const [copied, setCopied] = useState(false);
-  const [error, setError] = useState('');
+  const [notice, setNotice] = useState<Feedback | null>(null);
+  const setError = (text:string) => setNotice(text ? {text, tone:'error'} : null);
   const operation = useRef(selection.revision);
   const busy = useRef(false);
   const generating = task === 'concise' || task === 'enhance';
 
+  const compact = !result && !task;
   useLayoutEffect(() => {
     const card = frame.current!;
-    const source = preview.current!;
     let lastHeight = 0;
     function fit() {
-      if (!source.classList.contains('expanded')) {
-        setExpandable(source.scrollHeight > source.clientHeight + 1);
-      }
       const height = Math.ceil(card.getBoundingClientRect().height);
       if (!height || lastHeight === height) return;
       lastHeight = height;
       // 初次渲染即发出显示请求，隐藏的 WebView 可能暂不派发 ResizeObserver 回调。
-      void invoke('fit_selection', { id, height }).catch(() => {});
+      void invoke('fit_selection', { id, height, width: compact ? Math.ceil(card.scrollWidth) : 400 }).catch(() => {});
     }
     fit();
     const observer = new ResizeObserver(fit);
     observer.observe(card);
     return () => observer.disconnect();
-  }, [id]);
+  }, [id, compact]);
 
   async function act(action: Action) {
     try {
@@ -90,7 +95,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
   }, [id]);
 
   async function run(next: Mode | 'copy') {
-    if (busy.current || (next === 'copy' && !result?.optimized_text.trim())) return;
+    if (busy.current || (result && !result.optimized_text.trim())) return;
     busy.current = true;
     const revision = ++operation.current;
     setTask(next);
@@ -99,15 +104,19 @@ function SelectionCard({ selection }: { selection: Selection }) {
     try {
       if (next === 'copy' && result) {
         const feedback = await invoke<Pick<Result, 'history_warning'>>('copy_selection', {
-          id, text: result.optimized_text,
+          id, version: result.version, text: result.optimized_text,
         });
         if (revision !== operation.current) return;
         setCopied(true);
-        if (feedback.history_warning) setError(feedback.history_warning);
+        setNotice({ text: feedback.history_warning ?? '已复制到剪贴板', tone:feedback.history_warning ? 'warning' : 'success', copy:true });
       } else if (next !== 'copy') {
-        const value = await invoke<Result>('optimize_selection', { id, mode: next, revision });
+        const value = await invoke<Delivery>('optimize_selection', { id, mode: next, revision,
+          ...(result && { version:result.version, draft:result.optimized_text }) });
         if (revision !== operation.current) return;
-        setResult({ ...value, mode: next });
+        setResult({ ...value, mode: next, version:revision });
+        const status = value.copied ? modeLabel(next) + '完成，已复制到剪贴板' : value.copy_warning ?? '请手动复制';
+        setNotice({ text:[status, value.history_warning].filter(Boolean).join('。'),
+          tone:value.copied && !value.history_warning ? 'success' : 'warning', copy:true });
       }
     } catch (reason) {
       if (revision === operation.current) setError(message(reason));
@@ -125,26 +134,26 @@ function SelectionCard({ selection }: { selection: Selection }) {
     setTask(null);
   }
 
-  return <div className="popup-frame" ref={frame}>
-    <section className="selection-card" aria-label="划词浮窗">
-      <header className="popup-header">
+  const buttons = <>
+    <button aria-label="划词设置" title="划词设置" onClick={() => void act('settings')}><Icon name="settings" size={16} /></button>
+    <button aria-label="关闭浮窗" title="关闭 (Esc)" onClick={() => void act('dismiss')}><Icon name="close" size={17} /></button>
+  </>;
+  return <div className={compact ? 'popup-frame compact' : 'popup-frame'} ref={frame}>
+    <section className="selection-card" aria-label="划词浮窗" style={{ backgroundColor: 'rgb(255 255 255 / ' + (selection.opacity ?? 95) + '%)' }}>
+      {compact ? <div className="compact-actions">
+        <img src="/promptly.svg" width="22" height="22" alt="" />
+        <button className="quick" onClick={() => void run('concise')}><Icon name="concise" size={16} />简洁</button>
+        <button className="primary" onClick={() => void run('enhance')}><Icon name="enhance" size={16} />润色</button>
+        {buttons}
+      </div> : <header className="popup-header">
         <img src="/promptly.svg" width="23" height="23" alt="" />
         <strong>Promptly</strong>
-        <span className="popup-count">选区 · {text.length.toLocaleString()} 字</span>
         <button aria-label={pinned ? '取消固定' : '固定浮窗'} aria-pressed={pinned}
           title={pinned ? '取消固定' : '固定后保留本次选区'} onClick={() => void act(pinned ? 'unpin' : 'pin')}>
           <Icon name="pin" size={16} />
         </button>
-        <button aria-label="划词设置" title="划词设置" onClick={() => void act('settings')}><Icon name="settings" size={16} /></button>
-        <button aria-label="关闭浮窗" title="关闭 (Esc)" onClick={() => void act('dismiss')}><Icon name="close" size={17} /></button>
-      </header>
-      <div className="popup-source">
-        <p ref={preview} className={expanded ? 'expanded' : ''} tabIndex={expanded ? 0 : undefined}>{text}</p>
-        {expandable && <button aria-label={expanded ? '收起原文' : '展开原文'} aria-expanded={expanded}
-          title={expanded ? '收起原文' : '展开原文'} onClick={() => setExpanded(!expanded)}>
-          <Icon name="down" size={15} />
-        </button>}
-      </div>
+        {buttons}
+      </header>}
       {result && <div className="popup-result">
         <label htmlFor="popup-result"><Icon name="spark" size={16} />{modeLabel(result.mode)}结果</label>
         <textarea id="popup-result" aria-label="优化结果" readOnly={!!task} rows={3}
@@ -158,21 +167,17 @@ function SelectionCard({ selection }: { selection: Selection }) {
           <strong>待确认</strong>{result.questions.map((question, index) => <p key={index}>{question}</p>)}
         </div>}
       </div>}
-      {result?.history_warning && <p className="popup-warning" role="status">{result.history_warning}</p>}
-      {error && <p className="popup-error" role="alert"><Icon name="alert" size={15} />{error}</p>}
-      <footer className="popup-footer">
+      {!compact && <footer className="popup-footer">
         {generating || task === 'cancel' ? <>
           <span className="popup-pending" role="status"><Icon name="loader" size={16} />
             {task === 'cancel' ? '正在取消…' : '正在' + modeLabel(task) + '…'}
           </span>
           <button className="secondary" onClick={cancel} disabled={task === 'cancel'}>取消</button>
         </> : <>
-          {!result && <span className="popup-privacy"><Icon name="lock" size={13} />点击后发送至 OpenAI</span>}
-          {modes.map((mode) =>
-            <button key={mode} className={result ? 'popup-retry' : mode === 'enhance' ? 'primary' : 'secondary'}
-              title={result ? '用原文重新' + modeLabel(mode) : '发送至 OpenAI 进行' + modeLabel(mode)}
-              disabled={!!task} onClick={() => void run(mode)}>
-              <Icon name={mode} size={16} />{modeLabel(mode)}
+          {(['concise','enhance'] as const).map(mode =>
+            <button key={mode} className="popup-retry" title="使用当前正文继续改写"
+              disabled={!!task || !result?.optimized_text.trim()} onClick={() => void run(mode)}>
+              <Icon name={mode} size={16} />{mode === 'enhance' ? '重新润色' : '简洁'}
             </button>)}
           {result && <button className={copied ? 'secondary popup-copy copied' : 'primary popup-copy'}
             onClick={() => void run('copy')} disabled={!!task || !result.optimized_text.trim()}>
@@ -180,7 +185,8 @@ function SelectionCard({ selection }: { selection: Selection }) {
             {task === 'copy' ? '复制中…' : copied ? '已复制' : '复制'}
           </button>}
         </>}
-      </footer>
+      </footer>}
+      <Toasts value={notice} />
     </section>
   </div>;
 }

@@ -2,6 +2,47 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+/// 提供商决定请求地址、模型目录和凭据槽，禁止前端传入任意地址。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Ord, PartialOrd)]
+pub enum Provider {
+    #[default]
+    OpenAI,
+    DeepSeek,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl Provider {
+    /// 每家首项用于没有历史选择的新配置。
+    pub fn models(self) -> &'static [&'static str] {
+        match self {
+            Self::OpenAI => &["gpt-5.4-mini", "gpt-6-luna"],
+            Self::DeepSeek => &["deepseek-flash", "deepseek-v4-pro"],
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OpenAI => "OpenAI",
+            Self::DeepSeek => "DeepSeek",
+        }
+    }
+    /// 升级时保留未知旧值供用户重选，但阻止提交错配请求。
+    pub fn validate(self, model: &str) -> Result<(), String> {
+        if self.models().contains(&model) {
+            Ok(())
+        } else {
+            Err("请先在设置中选择模型".into())
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Optimized {
@@ -98,25 +139,74 @@ pub fn parse_response(response: &Value) -> Result<Optimized, String> {
     Err("模型没有返回可用结果".into())
 }
 
-/// 发送单次 OpenAI 请求；错误消息不包含用户输入或密钥。
-pub async fn optimize(
-    key: &str,
+/// 对两家服务分别编码三档，避免 DeepSeek 把中、高合并为同一档。
+fn payload(
+    provider: Provider,
+    effort: Effort,
     model: &str,
     original: &str,
     mode: &str,
+) -> Result<Value, String> {
+    provider.validate(model)?;
+    let mut body = request_body(model, original, mode)?;
+    let (level, limit) = match effort {
+        Effort::Low => ("low", 4096),
+        Effort::Medium => (
+            if provider == Provider::OpenAI {
+                "medium"
+            } else {
+                "high"
+            },
+            8192,
+        ),
+        Effort::High => (
+            if provider == Provider::OpenAI {
+                "high"
+            } else {
+                "max"
+            },
+            16384,
+        ),
+    };
+    if provider == Provider::DeepSeek {
+        return Ok(
+            json!({"model":model,"thinking":{"type":"enabled"},"reasoning_effort":level,"max_tokens":limit,
+            "response_format":{"type":"json_object"},
+            "messages":[{"role":"system","content":format!("{}\n只输出 JSON，例如 {{\"optimized_text\":\"优化正文\",\"questions\":[]}}",body["input"][0]["content"].as_str().unwrap_or_default())},
+            body["input"][1]]}),
+        );
+    }
+    body["reasoning"] = json!({"effort":level});
+    body["max_output_tokens"] = json!(limit);
+    Ok(body)
+}
+
+fn endpoint(provider: Provider) -> &'static str {
+    match provider {
+        Provider::OpenAI => "https://api.openai.com/v1/responses",
+        Provider::DeepSeek => "https://api.deepseek.com/chat/completions",
+    }
+}
+
+/// 仅发送到所选服务，不重试其他提供商或记录请求材料。
+pub async fn configured(
+    key: &str,
+    settings: &crate::store::Settings,
+    original: &str,
+    mode: &str,
 ) -> Result<Optimized, String> {
+    let p = settings.provider;
+    let body = payload(
+        p,
+        settings.profiles[&p].effort,
+        &settings.model,
+        original,
+        mode,
+    )?;
     let client = api_client_builder()
         .build()
         .map_err(|_| "无法创建网络连接")?;
-    optimize_at(
-        &client,
-        "https://api.openai.com/v1/responses",
-        key,
-        model,
-        original,
-        mode,
-    )
-    .await
+    send(&client, endpoint(p), key, p, body).await
 }
 
 // 统一生产请求的网络策略；测试只覆盖地址和代理，不更改策略本身。
@@ -127,7 +217,8 @@ fn api_client_builder() -> reqwest::ClientBuilder {
         .redirect(reqwest::redirect::Policy::none())
 }
 
-// 传入地址仅用于内部测试；产品请求固定使用 OpenAI 官方地址。
+// 本地模拟服务器复用生产传输策略。
+#[cfg(test)]
 async fn optimize_at(
     client: &reqwest::Client,
     endpoint: &str,
@@ -137,6 +228,17 @@ async fn optimize_at(
     mode: &str,
 ) -> Result<Optimized, String> {
     let body = request_body(model, original, mode)?;
+    send(client, endpoint, key, Provider::OpenAI, body).await
+}
+
+/// 不向前端泄露服务端原始错误或请求体。
+async fn send(
+    client: &reqwest::Client,
+    endpoint: &str,
+    key: &str,
+    provider: Provider,
+    body: Value,
+) -> Result<Optimized, String> {
     let response = client
         .post(endpoint)
         .bearer_auth(key)
@@ -154,7 +256,7 @@ async fn optimize_at(
     if !status.is_success() {
         if status.is_redirection() {
             return Err(format!(
-                "OpenAI 接口返回重定向（HTTP {}），请求未转发",
+                "{provider:?} 接口返回重定向（HTTP {}），请求未转发",
                 status.as_u16()
             ));
         }
@@ -162,50 +264,143 @@ async fn optimize_at(
             400 => "请求参数或模型的结构化输出不受支持，请检查模型".into(),
             401 | 403 => "API Key 无效或没有模型访问权限".into(),
             429 => "请求受限或账户额度不足，请稍后重试并检查账户".into(),
-            _ => format!("OpenAI 请求失败（HTTP {}）", status.as_u16()),
+            _ => format!("{provider:?} 请求失败（HTTP {}）", status.as_u16()),
         });
     }
     let value: Value = response.json().await.map_err(|_| "模型响应格式不正确")?;
-    parse_response(&value)
+    decode(provider, &value)
+}
+
+/// 只提取正常结束的正文，复用严格字段校验，忽略推理内容。
+fn decode(provider: Provider, value: &Value) -> Result<Optimized, String> {
+    if provider == Provider::OpenAI {
+        return parse_response(value);
+    }
+    let choice = &value["choices"][0];
+    if choice["finish_reason"] != "stop" || !choice["message"]["refusal"].is_null() {
+        return Err("模型响应未完成，请重试".into());
+    }
+    parse_response(
+        &json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":choice["message"]["content"]}]}]}),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn provider_contracts() {
+        for p in [Provider::OpenAI, Provider::DeepSeek] {
+            let deep = p == Provider::DeepSeek;
+            for m in p.models() {
+                for (index, e) in [Effort::Low, Effort::Medium, Effort::High]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let b = payload(p, e, m, "测试", "enhance").unwrap();
+                    assert_eq!(b["model"], *m);
+                    assert_eq!(
+                        b[if deep {
+                            "max_tokens"
+                        } else {
+                            "max_output_tokens"
+                        }],
+                        4096 << index
+                    );
+                    if deep {
+                        assert_eq!(b["reasoning_effort"], ["low", "high", "max"][index]);
+                        assert_eq!(b["messages"][1]["role"], "user");
+                    } else {
+                        assert_eq!(b["reasoning"]["effort"], ["low", "medium", "high"][index]);
+                    }
+                    let req = api_client_builder()
+                        .build()
+                        .unwrap()
+                        .post(endpoint(p))
+                        .bearer_auth("fixture")
+                        .json(&b)
+                        .build()
+                        .unwrap();
+                    assert_eq!(
+                        req.url().host_str(),
+                        Some(if deep {
+                            "api.deepseek.com"
+                        } else {
+                            "api.openai.com"
+                        })
+                    );
+                    assert_eq!(req.headers()["authorization"], "Bearer fixture");
+                    let content = json!({"optimized_text":"正文","questions":[]}).to_string();
+                    let reply = if deep {
+                        json!({"choices":[{"finish_reason":"stop","message":{"content":content,"reasoning_content":"不可见"}}]})
+                    } else {
+                        json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":content}]}]})
+                    };
+                    assert_eq!(decode(p, &reply).unwrap().optimized_text, "正文");
+                }
+            }
+            assert!(
+                payload(
+                    p,
+                    Effort::Low,
+                    if deep { "gpt-6-luna" } else { "deepseek-flash" },
+                    "甲",
+                    "concise"
+                )
+                .is_err()
+            );
+            assert!(decode(p, &json!({"choices":[{"finish_reason":"length"}]})).is_err());
+            assert!(
+                decode(
+                    p,
+                    &json!({"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]})
+                )
+                .is_err()
+            );
+        }
+    }
+
     // 只从应用的安全存储与只读配置读取真实验收参数，调用方不得输出密钥。
-    fn live_configuration() -> (String, String) {
+    fn live_configuration() -> (String, crate::store::Settings) {
         use crate::credentials::{CredentialStore, WindowsCredentials};
         use rusqlite::{Connection, OpenFlags};
 
         // 此入口仅在用户明确要求真实验收且显式设置标记时使用；不输出或记录密钥。
         assert_eq!(std::env::var("PROMPTLY_LIVE_EVAL").as_deref(), Ok("1"));
-        let key = WindowsCredentials::default()
-            .read()
-            .expect("无法读取 Windows 凭据")
-            .expect("尚未配置 API Key");
         let path = std::path::PathBuf::from(std::env::var_os("APPDATA").expect("缺少应用数据目录"))
             .join("com.promptly.desktop")
             .join("promptly.sqlite3");
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .expect("无法只读打开应用配置");
-        let model: String = db
-            .query_row("SELECT value FROM settings WHERE name='model'", [], |row| {
-                row.get(0)
-            })
-            .expect("尚未配置模型");
-        assert!(!model.contains(&key), "模型配置包含受保护内容");
-        (key, model)
+        // 验收与产品共用模型目录和实际档位，避免切换后误读旧版 OpenAI 设置。
+        let settings = crate::store::Store(std::sync::Mutex::new(db))
+            .settings()
+            .expect("无法读取模型配置");
+        let credentials = match settings.provider {
+            Provider::OpenAI => WindowsCredentials::default(),
+            Provider::DeepSeek => WindowsCredentials::deepseek(),
+        };
+        settings
+            .provider
+            .validate(&settings.model)
+            .expect("请重选模型");
+        let key = credentials
+            .read()
+            .expect("无法读取凭据")
+            .expect("尚未配置 API Key");
+        (key, settings)
     }
 
     #[tokio::test]
     #[ignore = "需要显式启用并使用用户已配置的 API 凭据，会产生真实请求"]
     async fn live_configured_model_smoke() {
-        let (key, model) = live_configuration();
+        let (key, settings) = live_configuration();
+        let model = &settings.model;
         println!("测试模型：{model}");
-        let result = optimize(
+        let result = configured(
             &key,
-            &model,
+            &settings,
             "修复登录页面，不要修改数据库结构，保留现有用户数据。",
             "enhance",
         )
@@ -235,7 +430,8 @@ mod tests {
             file.sync_data().expect("无法保存验收结果");
         }
 
-        let (key, model) = live_configuration();
+        let (key, settings) = live_configuration();
+        let model = &settings.model;
         let revision = std::env::var("PROMPTLY_LIVE_EVAL_REVISION").expect("缺少代码版本");
         let path = std::env::var_os("PROMPTLY_LIVE_EVAL_OUTPUT").expect("缺少验收记录路径");
         let source = include_str!("../../evaluation/cases.json");
@@ -249,7 +445,7 @@ mod tests {
         append(
             &mut file,
             &json!({
-                "event":"run_started", "model":model, "revision":revision,
+                "event":"run_started", "model":model, "provider":settings.provider,"effort":settings.profiles[&settings.provider].effort, "revision":revision,
                 "cases_sha256":format!("{:x}", Sha256::digest(source.as_bytes())),
                 "case_count":cases.len(), "modes":["concise","enhance"],
                 "started_unix_seconds":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
@@ -265,7 +461,7 @@ mod tests {
                     &json!({"event":"request_started", "input":input, "id":id, "mode":mode}),
                 );
                 let started = std::time::Instant::now();
-                match optimize(&key, &model, input, mode).await {
+                match configured(&key, &settings, input, mode).await {
                     Ok(result) => {
                         let serialized = serde_json::to_string(&result).unwrap();
                         assert!(!serialized.contains(&key), "响应包含受保护内容，已停止记录");

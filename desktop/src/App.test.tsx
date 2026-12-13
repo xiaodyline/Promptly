@@ -19,7 +19,9 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve };
 }
 
-const initial = { settings: { model: 'test-model', history_enabled: false, shortcut: 'Ctrl+Alt+Shift+P', popup_enabled: false }, key_configured: true, shortcut_error: null };
+const initial = { catalog: { OpenAI: ['test-model','gpt-6-luna'], DeepSeek: ['deepseek-flash','deepseek-v4-pro'] },
+  keys: { OpenAI: true, DeepSeek: false }, settings: { provider:'OpenAI', opacity:95,
+    profiles: { OpenAI:{model:'test-model',effort:'medium'}, DeepSeek:{model:'deepseek-flash',effort:'medium'} }, model: 'test-model', history_enabled: false, shortcut: 'Ctrl+Alt+Shift+P', popup_enabled: false }, key_configured: true, shortcut_error: null };
 const result = (text: string) => ({ optimized_text: text, questions: [], history_id: null, history_warning: null });
 
 beforeEach(() => {
@@ -39,6 +41,50 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('设置和凭据状态', () => {
+  it('联动下拉、密钥隔离与帮助键盘关闭', async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'test-model' }));
+    expect(screen.getByPlaceholderText('••••••••••••')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('API Key'), { target:{value:'草稿'} });
+    fireEvent.change(screen.getByLabelText('提供商'), { target:{value:'DeepSeek'} });
+    expect((screen.getByLabelText('API Key') as HTMLInputElement).value).toBe('');
+    expect(screen.getByDisplayValue('deepseek-flash')).toBeTruthy();
+    expect(screen.getByDisplayValue('中')).toBeTruthy();
+    const help = screen.getByLabelText('思考等级说明');
+    fireEvent.focus(help);
+    expect(screen.getByRole('tooltip').textContent).toContain('max');
+    fireEvent.keyDown(help, { key:'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(screen.getByRole('button', { name: 'test-model' })).toBeTruthy();
+  });
+  it('只保存选择的提供商和档位，切回后还原对应的 Key 和型号', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => command === 'save_settings'
+      ? Promise.resolve({ ...initial.settings,provider:'DeepSeek',model:'deepseek-v4-pro',
+        profiles:{ ...initial.settings.profiles, DeepSeek:{model:'deepseek-v4-pro',effort:'high'} } }) : fallback(command));
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button',{name:'test-model'}));
+    fireEvent.change(screen.getByLabelText('提供商'),{target:{value:'DeepSeek'}});
+    fireEvent.change(screen.getByLabelText('模型'),{target:{value:'deepseek-v4-pro'}});
+    fireEvent.change(screen.getByLabelText('思考等级'),{target:{value:'high'}});
+    fireEvent.click(screen.getByRole('button',{name:'保存设置'}));
+    await screen.findByRole('button',{name:'配置 API Key'});
+    expect(calls.invoke).toHaveBeenCalledWith('save_settings',{provider:'DeepSeek',model:'deepseek-v4-pro',effort:'high',historyEnabled:false});
+    fireEvent.change(screen.getByLabelText('提供商'),{target:{value:'OpenAI'}});
+    expect(screen.getByDisplayValue('test-model')).toBeTruthy();
+    expect(screen.getByPlaceholderText('••••••••••••')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('提供商'),{target:{value:'DeepSeek'}});
+    expect(screen.getByDisplayValue('高')).toBeTruthy();
+  });
+  it('快速调节不透明度后保存失败恢复生效值', async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'test-model' }));
+    const slider = screen.getByRole('slider') as HTMLInputElement;
+    expect(slider.value).toBe('95');
+    for (const value of ['80','100']) fireEvent.change(slider, { target:{value} });
+    fireEvent.pointerUp(slider);
+    await waitFor(() => expect(slider.value).toBe('95'));
+  });
   it('划词开关独立保存，失败不回显已开启，保留其他草稿并避免重复点击', async () => {
     const fallback = calls.invoke.getMockImplementation()!;
     const save = deferred<boolean>();
@@ -50,7 +96,8 @@ describe('设置和凭据状态', () => {
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: '划词浮窗已关闭' }));
     const toggle = screen.getByRole('switch', { name: '划词后自动显示浮窗' });
-    fireEvent.change(screen.getByLabelText('模型'), { target: { value: '未保存的模型' } });
+    await screen.findByDisplayValue('test-model');
+    fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'gpt-6-luna' } });
     fireEvent.click(toggle);
     await screen.findByText('暂时无法保存');
     expect(toggle.getAttribute('aria-checked')).toBe('false');
@@ -61,7 +108,7 @@ describe('设置和凭据状态', () => {
     expect(calls.invoke.mock.calls.some(([cmd]) => cmd === 'save_settings')).toBe(false);
     await act(async () => save.resolve(true));
     expect(toggle.getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByDisplayValue('未保存的模型')).toBeTruthy();
+    expect(screen.getByDisplayValue('gpt-6-luna')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '工作台' }));
     expect(screen.getByText('划词浮窗已开启')).toBeTruthy();
     expect(screen.getByText('test-model')).toBeTruthy();
@@ -81,18 +128,19 @@ describe('设置和凭据状态', () => {
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     const model = screen.getByLabelText('模型') as HTMLInputElement;
     const button = screen.getByRole('button', { name: '保存设置' });
-    fireEvent.change(model, { target: { value: '模型草稿' } });
+
     expect(button.hasAttribute('disabled')).toBe(true);
     await act(async () => read.resolve(initial));
-    expect(model.value).toBe('模型草稿');
+    fireEvent.change(model, { target: { value: 'gpt-6-luna' } });
+    expect(model.value).toBe('gpt-6-luna');
     fireEvent.click(button);
     fireEvent.click(button);
     expect(calls.invoke.mock.calls.filter(([name]) => name === 'save_settings')).toHaveLength(1);
-    fireEvent.change(model, { target: { value: '下一版' } });
+    fireEvent.change(model, { target: { value: 'test-model' } });
     fireEvent.click(screen.getByRole('checkbox', { name: '保存本地历史记录' }));
     await act(async () => save.resolve({ ...initial.settings, model: '' }));
     expect(screen.getByText('配置模型')).toBeTruthy();
-    expect(model.value).toBe('下一版');
+    expect(model.value).toBe('test-model');
     expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
     expect(screen.getByText(/设置有未保存的更改/)).toBeTruthy();
   });
@@ -101,7 +149,7 @@ describe('设置和凭据状态', () => {
     const fallback = calls.invoke.getMockImplementation()!;
     let attempts = 0;
     calls.invoke.mockImplementation((command: string) => command === 'get_settings'
-      ? ++attempts === 1 ? Promise.reject('无法读取安全存储') : Promise.resolve({ ...initial, key_configured: false })
+      ? ++attempts === 1 ? Promise.reject('无法读取安全存储') : Promise.resolve({ ...initial, keys: { ...initial.keys, OpenAI:false }, key_configured: false })
       : fallback(command));
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: '读取失败' }));
@@ -114,7 +162,7 @@ describe('设置和凭据状态', () => {
     expect(screen.queryByText(/无法读取安全存储/)).toBeNull();
   });
 
-  it('保存新的 Key 后旧配置响应不会回退状态，删除需明确确认', async () => {
+  it('读取后保存新的 Key 更新状态，删除需明确确认', async () => {
     const read = deferred<typeof initial>();
     const fallback = calls.invoke.getMockImplementation()!;
     calls.invoke.mockImplementation((command: string) => {
@@ -124,10 +172,11 @@ describe('设置和凭据状态', () => {
     });
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await act(async () => read.resolve({ ...initial, keys: { ...initial.keys, OpenAI:false }, key_configured: false }));
     fireEvent.change(screen.getByLabelText('API Key'), { target: { value: '合成值' } });
     fireEvent.click(screen.getByRole('button', { name: '保存 Key' }));
     await screen.findByText(/已安全保存/);
-    await act(async () => read.resolve({ ...initial, key_configured: false }));
+
     const remove = screen.getByRole('button', { name: '删除 Key' });
     expect(remove.hasAttribute('disabled')).toBe(false);
     fireEvent.click(remove);
@@ -140,7 +189,7 @@ describe('设置和凭据状态', () => {
     expect(remove.hasAttribute('disabled')).toBe(true);
   });
 
-  it('切页和隐藏都会清空未提交的密钥，保留普通模型草稿', async () => {
+  it('切页和隐藏都会清空未提交的密钥，保留普通gpt-6-luna', async () => {
     let hide!: () => void;
     calls.listen.mockImplementation((event: string, callback: () => void) => {
       if (event === 'promptly-cancel') hide = callback;
@@ -148,7 +197,8 @@ describe('设置和凭据状态', () => {
     });
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.change(screen.getByLabelText('模型'), { target: { value: '普通草稿' } });
+    await screen.findByDisplayValue('test-model');
+    fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'gpt-6-luna' } });
     fireEvent.change(screen.getByLabelText('API Key'), { target: { value: '合成值' } });
     fireEvent.click(screen.getByRole('button', { name: '工作台' }));
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
@@ -157,7 +207,7 @@ describe('设置和凭据状态', () => {
     fireEvent.change(key, { target: { value: '另一个合成值' } });
     await act(async () => hide());
     expect(key.value).toBe('');
-    expect(screen.getByDisplayValue('普通草稿')).toBeTruthy();
+    expect(screen.getByDisplayValue('gpt-6-luna')).toBeTruthy();
     expect(calls.invoke.mock.calls.some(([name]) => name === 'save_key')).toBe(false);
   });
 
@@ -437,19 +487,21 @@ describe('优化工作区', () => {
 
   it('首次进入工作台可查看发送、剪贴板和历史说明', async () => {
     calls.invoke.mockImplementation((command: string) => command === 'list_history' ? Promise.resolve({ items: [], next_before: null }) :
-      command === 'get_settings' ? Promise.resolve({ ...initial, key_configured: false }) : Promise.resolve(null));
+      command === 'get_settings' ? Promise.resolve({ ...initial, keys: { ...initial.keys, OpenAI:false }, key_configured: false }) : Promise.resolve(null));
     render(<App />);
+    fireEvent.focus(screen.getByLabelText('发送与复制说明'));
     const privacy = screen.getByText(/选区不可读时使用当前剪贴板/).textContent!;
     expect(privacy).toContain('内容可能过期');
     expect(privacy).toContain('可能立即发送到 OpenAI');
     expect(privacy).toContain('取消无法撤回');
     expect(privacy).toContain('自动复制并覆盖剪贴板');
-    fireEvent.click(screen.getByText('详细说明'));
+
     const detail = screen.getByText(/OpenAI 可能按其 API 数据政策保留部分内容/);
-    expect(detail.closest('details')?.open).toBe(true);
+    expect(detail.getAttribute('role')).toBe('tooltip');
     expect(detail.textContent).toContain('历史默认关闭');
     expect(calls.invoke.mock.calls.some(([command]) => command === 'optimize')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: /历史记录/ }));
+    fireEvent.focus(await screen.findByLabelText('历史存储说明'));
     await waitFor(() => expect(screen.getByText(/删除不保证安全擦除/)).toBeTruthy());
   });
 
@@ -1177,7 +1229,7 @@ describe('优化工作区', () => {
     calls.invoke.mockImplementation((command: string) => command === 'save_key' ? Promise.resolve() : fallback(command));
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: /设置/ }));
-    const input = screen.getByPlaceholderText('输入新的 API Key') as HTMLInputElement;
+    const input = await screen.findByPlaceholderText('••••••••••••') as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'not-a-real-key' } });
     fireEvent.click(screen.getByRole('button', { name: '保存 Key' }));
     await waitFor(() => expect(input.value).toBe(''));
@@ -1189,11 +1241,11 @@ describe('优化工作区', () => {
     calls.invoke.mockImplementation((command: string) => command === 'save_key' ? Promise.reject('无法安全保存 API Key') : fallback(command));
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: /设置/ }));
-    const input = screen.getByPlaceholderText('输入新的 API Key') as HTMLInputElement;
+    const input = await screen.findByPlaceholderText('••••••••••••') as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'synthetic-secret' } });
     fireEvent.click(screen.getByRole('button', { name: '保存 Key' }));
     await waitFor(() => expect(input.value).toBe(''));
-    expect(screen.getByRole('status').textContent).toContain('无法安全保存 API Key');
+    expect((await screen.findByRole('status')).textContent).toContain('无法安全保存 API Key');
     expect(screen.getByRole('status').textContent).not.toContain('synthetic-secret');
   });
 

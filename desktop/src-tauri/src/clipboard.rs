@@ -56,6 +56,7 @@ impl Marker {
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Request {
     Snapshot,
+    PopupSnapshot,
     Read { track_marker: bool },
     Write { marker: Marker, text: String },
 }
@@ -98,6 +99,8 @@ pub fn copy_if_unchanged(marker: Marker, text: String) -> Result<bool, String> {
 
 /// 根据用户主动操作写入结果；调用方负责在后台线程执行并处理历史更新。
 pub fn copy_explicitly(text: &str) -> Result<(), &'static str> {
+    #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+    assert!(!crate::private_clipboard(), "隔离桌面禁止写入真实剪贴板");
     unsafe {
         // 隔离测试中 NULL 句柄未能可靠检测同进程其他线程占用；改用专属窗口打开。
         let window = CreateWindowExW(
@@ -213,6 +216,9 @@ pub(crate) fn matches_test_station(expected: &std::ffi::OsStr) -> bool {
 }
 
 fn execute(request: Request) -> Result<Response, String> {
+    // 隔离 WebView 共享用户窗口站，一旦测试路径意外穿透替身，立即失败且绝不启动工作进程。
+    #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+    assert!(!crate::private_clipboard(), "隔离桌面禁止读取真实剪贴板");
     #[cfg(all(test, debug_assertions))]
     if let Some(station) = ISOLATED_WORKER.get() {
         // 测试进程换窗口站后，普通子进程可能继承原桌面；明确指定隔离桌面并校验身份。
@@ -280,13 +286,18 @@ fn execute(request: Request) -> Result<Response, String> {
     }
 }
 
+/// 仅浮窗允许可靠的空状态，工作台继续要求已知非空所有者。
+pub fn popup_snapshot() -> Option<Marker> {
+    execute(Request::PopupSnapshot).ok()?.marker
+}
+
 fn handle(request: Request) -> Result<Response, String> {
     match request {
-        Request::Snapshot => {
+        Request::Snapshot | Request::PopupSnapshot => {
             let _guard = Clipboard::new_attempts(5).map_err(|_| "剪贴板不可用")?;
             Ok(Response {
                 text: None,
-                marker: marker_locked(),
+                marker: snapshot_locked(matches!(request, Request::PopupSnapshot)),
                 status: "ok".into(),
                 error: None,
             })
@@ -343,11 +354,29 @@ fn consistent_read_marker(
 
 // 持有剪贴板锁时强制渲染所有已知纯文本格式；格式、所有者或序列号不稳定时拒绝自动复制。
 fn marker_locked() -> Option<Marker> {
+    snapshot_locked(false)
+}
+
+/// Win32 以零同时表达空值和错误。清理并核对错误码，避免把读取失败当作空。
+fn owner(popup: bool) -> Option<String> {
+    use windows::Win32::Foundation::{ERROR_SUCCESS, GetLastError, SetLastError};
+    unsafe { SetLastError(ERROR_SUCCESS) };
+    match raw::get_owner() {
+        Some(handle) => Some(format!("{:x}", handle.as_ptr() as usize)),
+        None if popup && unsafe { GetLastError() } == ERROR_SUCCESS => Some("none".into()),
+        _ => None,
+    }
+}
+fn format_count() -> Option<usize> {
+    unsafe { windows::Win32::Foundation::SetLastError(windows::Win32::Foundation::ERROR_SUCCESS) };
+    raw::count_formats()
+}
+fn snapshot_locked(popup: bool) -> Option<Marker> {
     let sequence_before = clipboard_win::seq_num()?.get();
-    let owner_before = raw::get_owner()?;
+    let owner_before = owner(popup)?;
     let formats: Vec<u32> = raw::EnumFormats::new().collect();
-    if formats.is_empty()
-        || raw::count_formats()? != formats.len()
+    if (!popup && formats.is_empty())
+        || format_count()? != formats.len()
         || !formats
             .iter()
             .all(|format| matches!(format, 1 | 7 | 13 | 16))
@@ -387,20 +416,21 @@ fn marker_locked() -> Option<Marker> {
         let _ = unsafe { GlobalUnlock(memory) };
         length?;
     }
-    if raw::EnumFormats::new().collect::<Vec<_>>() != formats
-        || raw::count_formats()? != formats.len()
-    {
+    if raw::EnumFormats::new().collect::<Vec<_>>() != formats || format_count()? != formats.len() {
         return None;
     }
-    // 所有者不可用时无法与后续快照可靠比较，不建立自动写入基准。
-    let owner_after = raw::get_owner()?;
+    let owner_after = owner(popup)?;
     let sequence_after = clipboard_win::seq_num()?.get();
     if owner_before != owner_after || sequence_before != sequence_after {
         return None;
     }
     Some(Marker {
         sequence: sequence_after,
-        owner: format!("{:x}", owner_after.as_ptr() as usize),
+        owner: if popup {
+            format!("popup:{owner_after}")
+        } else {
+            owner_after
+        },
         formats,
         digest: format!("{:x}", hasher.finalize()),
     })
@@ -441,35 +471,44 @@ where
         let result = (|| {
             let _guard =
                 Clipboard::new_attempts_for(window.0.cast(), 5).map_err(|_| "剪贴板不可用")?;
-            guarded_write(expected, marker_locked().as_ref(), || {
-                let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-                let memory = GlobalAlloc(GMEM_MOVEABLE, utf16.len() * std::mem::size_of::<u16>())
-                    .map_err(|_| "无法分配剪贴板内存")?;
-                let pointer = GlobalLock(memory);
-                if pointer.is_null() {
-                    let _ = GlobalFree(Some(memory));
-                    return Err("无法分配剪贴板内存".into());
-                }
-                std::ptr::copy_nonoverlapping(utf16.as_ptr(), pointer.cast::<u16>(), utf16.len());
-                let _ = GlobalUnlock(memory);
-                if let Err(error) = before_clear() {
-                    let _ = GlobalFree(Some(memory));
-                    return Err(error);
-                }
-                if clipboard_win::empty().is_err() {
-                    let _ = GlobalFree(Some(memory));
-                    return Err("无法清空剪贴板".into());
-                }
-                if after_clear().is_err() {
-                    let _ = GlobalFree(Some(memory));
-                    return Err("写入剪贴板失败；原内容可能已被清空".into());
-                }
-                if SetClipboardData(13, Some(HANDLE(memory.0))).is_err() {
-                    let _ = GlobalFree(Some(memory));
-                    return Err("写入剪贴板失败；原内容可能已被清空".into());
-                }
-                Ok(())
-            })
+            guarded_write(
+                expected,
+                snapshot_locked(expected.owner.starts_with("popup:")).as_ref(),
+                || {
+                    let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+                    let memory =
+                        GlobalAlloc(GMEM_MOVEABLE, utf16.len() * std::mem::size_of::<u16>())
+                            .map_err(|_| "无法分配剪贴板内存")?;
+                    let pointer = GlobalLock(memory);
+                    if pointer.is_null() {
+                        let _ = GlobalFree(Some(memory));
+                        return Err("无法分配剪贴板内存".into());
+                    }
+                    std::ptr::copy_nonoverlapping(
+                        utf16.as_ptr(),
+                        pointer.cast::<u16>(),
+                        utf16.len(),
+                    );
+                    let _ = GlobalUnlock(memory);
+                    if let Err(error) = before_clear() {
+                        let _ = GlobalFree(Some(memory));
+                        return Err(error);
+                    }
+                    if clipboard_win::empty().is_err() {
+                        let _ = GlobalFree(Some(memory));
+                        return Err("无法清空剪贴板".into());
+                    }
+                    if after_clear().is_err() {
+                        let _ = GlobalFree(Some(memory));
+                        return Err("写入剪贴板失败；原内容可能已被清空".into());
+                    }
+                    if SetClipboardData(13, Some(HANDLE(memory.0))).is_err() {
+                        let _ = GlobalFree(Some(memory));
+                        return Err("写入剪贴板失败；原内容可能已被清空".into());
+                    }
+                    Ok(())
+                },
+            )
         })();
         let _ = DestroyWindow(window);
         result
@@ -1379,20 +1418,27 @@ mod tests {
             }
             assert!(!write_locked(&current, "不可覆盖延迟内容").unwrap());
 
-            // 空剪贴板和只有自定义非文本格式时，不得生成原文或自动复制基准。
+            // 浮窗允许确认的空状态，工作台保留旧规则。两者都拒绝自定义格式。
             {
                 let _guard = Clipboard::new_attempts_for(owner.0.cast(), 5).unwrap();
                 clipboard_win::empty().unwrap();
                 assert!(marker_locked().is_none());
+                assert!(snapshot_locked(true).unwrap().formats.is_empty());
             }
             assert!(handle(Request::Read { track_marker: true }).is_err());
+            let empty = handle(Request::PopupSnapshot).unwrap().marker.unwrap();
+            assert!(write_locked(&empty, "首轮").unwrap());
+            let plain = handle(Request::PopupSnapshot).unwrap().marker.unwrap();
+            assert!(write_locked(&plain, "再润色").unwrap());
             {
                 let _guard = Clipboard::new_attempts_for(owner.0.cast(), 5).unwrap();
+                clipboard_win::empty().unwrap();
                 let custom = RegisterClipboardFormatW(w!("Promptly.Isolated.OnlyNonText"));
                 assert_ne!(custom, 0);
                 let memory = GlobalAlloc(GMEM_MOVEABLE, 4).unwrap();
                 assert!(SetClipboardData(custom, Some(HANDLE(memory.0))).is_ok());
                 assert!(marker_locked().is_none());
+                assert!(snapshot_locked(true).is_none());
             }
             assert!(handle(Request::Read { track_marker: true }).is_err());
             // 手动复制走真实产品路径，且只写入已验证的隔离窗口站。

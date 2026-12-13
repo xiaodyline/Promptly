@@ -23,15 +23,15 @@ Promptly 使用 React、TypeScript、Tauri 2 和 Rust。0.3.0 加入[可开关�
 
 `npm run build` 先检查版本和类型，再用 Vite 生成 `dist`。单独运行 `npm run dev` 仅启动 Vite，桌面 IPC 需要 Tauri。前端的 `useEditorBridge` 接收窗口与采集事件，`useWorkspace` 协调请求和编辑，`useSettings`、`useHistory` 分别负责设置和历史。全局快捷键由 Rust 后端注册。
 
-布局回归使用本机 Edge 和模拟 IPC，覆盖 5 种工作台尺寸与 340、400 像素宽的浮窗，截图写入 `src-tauri/target/layout`。发布程序和安装包分别位于 `src-tauri/target/release/promptly.exe` 与 `src-tauri/target/release/bundle/nsis/`。测试时的合成响应仅在调试构建和隔离脚本中启用。
+布局回归使用本机 Edge 和模拟 IPC，覆盖 6 种工作台尺寸与 340、400 像素宽的浮窗，截图写入 `src-tauri/target/layout`。发布程序和安装包分别位于 `src-tauri/target/release/promptly.exe` 与 `src-tauri/target/release/bundle/nsis/`。测试时的合成响应仅在调试构建和隔离脚本中启用。
 
 ## 前后端边界
 
-两个窗口加载应用打包的本地页面，生产环境 CSP 将脚本限制在本地，样式允许本地资源和内联样式，前端连接仅允许 Tauri IPC。开发环境额外允许本地 Vite WebSocket。导航守卫只允许 Tauri 本地源和 `about:blank`，调试构建额外允许 `http://localhost:1420`。未安装 URL 打开插件，前端没有直接调用 OpenAI 或读取已保存凭据的命令。Rust 后端将模型请求固定发往 OpenAI Responses API。
+两个窗口加载应用打包的本地页面，生产环境 CSP 将脚本限制在本地，样式允许本地资源和内联样式，前端连接仅允许 Tauri IPC。开发环境额外允许本地 Vite WebSocket。导航守卫只允许 Tauri 本地源和 `about:blank`，调试构建额外允许 `http://localhost:1420`。未安装 URL 打开插件，前端没有直接调用 OpenAI 或读取已保存凭据的命令。Rust 按生效配置只向 OpenAI Responses 或 DeepSeek Chat Completions 发送单次请求，凭据分别保存在 Windows 的 Promptly.OpenAI 和 Promptly.DeepSeek，失败不切换服务。升级沿用旧 OpenAI 型号和 Key，未知型号需重选。
 
 主窗口通过 Tauri 命令读取或保存普通设置、注册快捷键、保存或删除 Key、同步编辑版本、开始或取消优化、处理结果复制、读取捕获结果及管理历史。编辑版本接口仅传递会话标识和数字，不传递文本。前端可获取“是否配置 Key”的状态。系统快捷键、窗口和托盘逻辑留在后端。
 
-`src-tauri/capabilities/default.json` 只给主窗口授予 `core:default`，`selection.json` 只给划词浮窗授予事件监听和取消监听权限。后端再按窗口标签限制自定义命令。浮窗只能读取当前选区、调整自身、发起本次优化与手动复制，不能管理凭据、浏览历史或取消工作台请求。
+`src-tauri/capabilities/default.json` 只给主窗口授予 `core:default`，`selection.json` 只给划词浮窗授予事件监听和取消监听权限。后端再按窗口标签限制自定义命令。浮窗只能获取会话元数据、调整自身、发起本次优化与复制，不能管理凭据、浏览历史或取消工作台请求。
 
 下表列出已注册的自定义命令和对应验证方法。
 
@@ -43,9 +43,9 @@ Promptly 使用 React、TypeScript、Tauri 2 和 Rust。0.3.0 加入[可开关�
 | `copy_result`、`auto_copy` | 隔离窗口站通过模拟运行时 IPC、实际 Windows 剪贴板和实际工作进程检查成功与拒绝。自动复制使用指定隔离桌面的测试启动器。 |
 | `list_history`、`delete_history` | 按原文和正文检索本地记录，`query` 为字面关键词，`beforeId` 为上一页返回的 `next_before`。每页至多 30 条，末页游标为空。删除单条必须传正数 `id` 和 `clearAll: false`，清空全部必须明确传 `clearAll: true` 且不提供有效编号。模拟 IPC 验证查询、删除及非法参数，隔离窗口站检查复制后回写。 |
 | `save_shortcut` | 隔离真实窗口通过设置界面验证冲突、保存和重启注册。 |
-| `set_popup_enabled` | 主窗口单独保存开关，隔离桌面验证启用、关闭固定浮窗和重启恢复。 |
+| `set_popup_enabled`、`popup_opacity` | 主窗口单独保存开关，隔离桌面验证启用、关闭固定浮窗和重启恢复。 |
 | `selection_snapshot`、`fit_selection`、`selection_action` | 划词浮窗读取内存快照，按内容调整位置和大小。隔离桌面验证显隐、展开和固定。 |
-| `optimize_selection`、`copy_selection` | 浮窗仅提交选区编号、模式和请求序号。原文和历史关联由后端确定，复制时才提交编辑后的正文。隔离窗口验证手动生成及复制失败保留编辑。 |
+| `optimize_selection`、`copy_selection` | 首轮提交选区编号、模式和请求序号。后续提交生成版本和当前正文，历史关联由后端核对。隔离桌面使用内存剪贴板。 |
 
 `cargo test --manifest-path src-tauri/Cargo.toml ipc_tests` 使用 Tauri 模拟运行时和项目配置，检查本地 IPC 参数、过期票据、远程来源和未注册命令。导航源判断有独立测试。模拟运行时与应用共用通用命令注册清单。依赖真实窗口运行时的快捷键设置命令由真实窗口测试覆盖。模拟运行时不会启动真实 WebView，真实窗口的导航及生命周期仍需桌面验收。
 
@@ -55,16 +55,16 @@ Promptly 使用 React、TypeScript、Tauri 2 和 Rust。0.3.0 加入[可开关�
 
 ## 使用与数据
 
-1. 在设置中分别保存 API Key 和模型。未保存的模型和快捷键不会生效。离开设置页或关闭窗口会清空未提交的 Key。右上角显示本地配置状态，不检测网络可用性。
+1. 选择提供商，分别保存 API Key 和模型配置。已存 Key 显示固定圆点，思考等级默认中，滑块单独保存背景不透明度（80%–100%，默认 95%）。悬停或聚焦信息图标查看说明。未保存的模型和快捷键不会生效。离开设置页或关闭窗口会清空未提交的 Key。右上角显示本地配置状态，不检测网络可用性。
 2. 在原文框输入或粘贴文本，选择简洁或增强，按 `Ctrl+Enter`。输入法选词、按住不放和已有任务进行中不会重复发送。生成中修改右栏时，新结果先作为候选供你选择，采用候选后请手动复制。
 3. 原文改动后，旧结果会标明对应此前的原文。结果区可用 `Ctrl+Z` 撤销、`Ctrl+Y` 重做。复制仅包含正文。清空工作台需要确认，保留历史和剪贴板。取消或关闭窗口会停止本地等待，无法撤回已发送的请求。空闲时关闭窗口只会隐藏它。
 4. 使用全局快捷键前，在目标输入框选中并复制要处理的文字，再按 `Ctrl+Alt+Shift+P`。读取选区失败时可能直接发送旧剪贴板内容。结果复制后由你粘贴。新快捷键至少包含 Ctrl、Alt 或 Super 之一。仅含 Ctrl 加 A、C、V、X、Y、Z 或回车的组合保留给编辑。旧版不合规的键仍可在设置中修改，启动时不注册。
 
 ### 划词浮窗
 
-在设置中单独开启「划词浮窗」。开关默认关闭，立即保存，保留其余配置草稿。开启后在其他应用拖选或双击选词，浮窗会出现在松手位置附近，不主动抢焦点。点击「简洁」或「增强」发送原文，编辑结果后手动复制。图钉可跨窗口保留当前内容，齿轮打开设置。关闭开关会收起浮窗并停止它的本地等待，全局快捷键和工作台继续可用。
+在设置中单独开启「划词浮窗」。开关默认关闭，立即保存，保留其余配置草稿。开启后在其他应用拖选或双击选词，浮窗会出现在松手位置附近，不主动抢焦点。操作栏隐藏原文，点击「简洁」或「润色」发送选区。再次操作只发送当前编辑稿。结果默认在剪贴板可确认未变化时自动复制，仍可手动复制正文。图钉可跨窗口保留当前内容，齿轮打开设置。关闭开关会收起浮窗并停止它的本地等待，全局快捷键和工作台继续可用。
 
-Rust 只在开关开启时观察鼠标按键状态，在手势起止时取点。独立进程通过 Windows UI Automation 读取选区，检查前台窗口、控件归属、密码标识、焦点和松手位置。目标不支持、超时、选区无效或已过期时静默跳过。预览不使用剪贴板，不调用模型，也不写历史。手动优化沿用已保存的模型和历史许可。
+Rust 只在开关开启时观察鼠标按键状态，在手势起止时取点。独立进程通过 Windows UI Automation 读取选区，检查前台窗口、控件归属、密码标识、焦点和松手位置。目标不支持、超时、选区无效或已过期时静默跳过。操作栏不使用剪贴板，不调用模型，也不写历史。手动优化沿用已保存的模型和历史许可。
 
 ### 本地存储
 
@@ -74,7 +74,7 @@ Rust 只在开关开启时观察鼠标按键状态，在手势起止时取点。
 
 ### 发送与采集
 
-请求设置 `store: false`，但这不代表服务端零保留。具体适用范围以 [OpenAI API 数据控制说明](https://developers.openai.com/api/docs/guides/your-data)和账户配置为准。
+OpenAI 请求设置 `store: false`，但这不代表服务端零保留。具体适用范围以 [OpenAI API 数据控制说明](https://developers.openai.com/api/docs/guides/your-data)和账户配置为准。
 
 Responses 请求使用 [Structured Outputs 的 `text.format` 格式](https://developers.openai.com/api/docs/guides/structured-outputs)，只发送本次原文和编辑指令，不接续会话或提供执行工具。完整原文编码在 JSON 数据字段中，减少原文中的外层任务被误当成本次模型指令的风险。模型仍可能误改语义，须检查结果。客户端不自动跟随 HTTP 重定向。遇到重定向时显示失败并保留原文，避免转发请求正文。认证、限流、超时、拒答、截断和无效结果等路径通过本地模拟服务与界面测试。真实模型样例及其局限见 `evaluation/runs/`。
 

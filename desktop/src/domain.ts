@@ -3,8 +3,11 @@ export const modes = ['concise', 'enhance'] as const;
 export type Mode = typeof modes[number];
 // 旧模式仅用于还原历史结果，不能提交到模型。
 export type ResultMode = Mode | 'polish';
-export type Settings = { model: string; history_enabled: boolean; shortcut: string; popup_enabled: boolean };
-export type PublicSettings = { settings: Settings; key_configured: boolean; shortcut_error: string | null; popup_error: string | null };
+export type Provider = 'OpenAI' | 'DeepSeek';
+export type Effort = 'low' | 'medium' | 'high';
+export type Profile = { model: string; effort: Effort };
+export type Settings = { provider: Provider; profiles: Record<Provider, Profile>; opacity: number; model: string; history_enabled: boolean; shortcut: string; popup_enabled: boolean };
+export type PublicSettings = { keys: Record<Provider, boolean>; catalog: Record<Provider, string[]>; settings: Settings; key_configured: boolean; shortcut_error: string | null; popup_error: string | null };
 export type ClipboardMarker = { sequence: number; owner: string; formats: number[]; digest: string };
 export type Captured = { text: string; source: string; clipboard_marker: ClipboardMarker | null; ticket: number; editor_baseline: { session: number; revision: number; result_revision: number } | null };
 export type OperationStart = { ticket: number; clipboard_marker: ClipboardMarker | null };

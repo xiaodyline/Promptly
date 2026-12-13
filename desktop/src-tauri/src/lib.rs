@@ -10,6 +10,7 @@ mod shortcuts;
 mod store;
 
 use generation::GenerationGate;
+use model::{Effort, Provider};
 use serde::Serialize;
 use shortcuts::{register_configured, shortcut_is_active, update_shortcut};
 use std::sync::{
@@ -86,6 +87,7 @@ pub fn run_worker() -> bool {
 struct AppState {
     store: Store,
     credentials: Arc<dyn credentials::CredentialStore>,
+    deepseek: Arc<dyn credentials::CredentialStore>,
     requests: RequestCoordinator,
     shortcut_error: Mutex<Option<String>>,
     shortcut_update: Mutex<()>,
@@ -356,7 +358,7 @@ mod request_tests {
         }
         let _cleanup = RemoveFile(path.clone());
         let store = Store::open(&path).unwrap();
-        store.save_user_settings("test-model", true).unwrap();
+        store.save_user_settings("gpt-6-luna", true).unwrap();
         let requests = RequestCoordinator::default();
         let (old_ticket, _) = requests.advance().unwrap();
         requests.advance().unwrap();
@@ -364,7 +366,7 @@ mod request_tests {
         let outcome = requests
             .revision
             .if_current(old_ticket, || {
-                store.save_history("旧原文", "旧结果", "polish", "test-model")?;
+                store.save_history("旧原文", "旧结果", "polish", "gpt-6-luna")?;
                 copies.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             })
@@ -464,6 +466,7 @@ mod ipc_tests {
             .manage(AppState {
                 store,
                 credentials: Arc::new(FakeCredentials::default()),
+                deepseek: Arc::new(FakeCredentials::default()),
                 requests: RequestCoordinator::default(),
                 shortcut_error: Mutex::new(None),
                 shortcut_update: Mutex::new(()),
@@ -661,6 +664,7 @@ mod ipc_tests {
         let state = AppState {
             store: Store::open(&path).unwrap(),
             credentials: credentials.clone(),
+            deepseek: Arc::new(FakeCredentials::default()),
             requests: RequestCoordinator::default(),
             shortcut_error: Mutex::new(None),
             shortcut_update: Mutex::new(()),
@@ -695,11 +699,11 @@ mod ipc_tests {
         let settings = invoke(
             &window,
             "save_settings",
-            json!({"model":"test-model", "historyEnabled":true}),
+            json!({"model":"gpt-6-luna", "historyEnabled":true}),
             local,
         )
         .unwrap();
-        assert_eq!(settings["model"], "test-model");
+        assert_eq!(settings["model"], "gpt-6-luna");
         assert_eq!(settings["history_enabled"], true);
         assert_eq!(
             invoke(&window, "list_history", json!({}), local).unwrap()["items"],
@@ -708,7 +712,7 @@ mod ipc_tests {
         let history_id = app
             .state::<AppState>()
             .store
-            .save_history("原文", "生成的结果", "enhance", "test-model")
+            .save_history("原文", "生成的结果", "enhance", "gpt-6-luna")
             .unwrap()
             .unwrap();
         // 模拟复制的成功和失败，不访问交互桌面的剪贴板。
@@ -790,7 +794,7 @@ mod ipc_tests {
         );
         app.state::<AppState>()
             .store
-            .save_history("另一条原文", "另一条结果", "concise", "test-model")
+            .save_history("另一条原文", "另一条结果", "concise", "gpt-6-luna")
             .unwrap();
         invoke(
             &window,
@@ -908,20 +912,57 @@ mod ipc_tests {
         let error = invoke(&window, "optimize", arguments.clone(), local).unwrap_err();
         assert!(error.to_string().contains("请先配置 OpenAI API Key"));
         invoke(&window, "save_key", json!({"key":secret}), local).unwrap();
+        assert!(
+            invoke(
+                &window,
+                "save_settings",
+                json!({"model":"","historyEnabled":true}),
+                local
+            )
+            .is_err()
+        );
+        let old = app.state::<AppState>().store.settings().unwrap();
         invoke(
             &window,
-            "save_settings",
-            json!({"model":"", "historyEnabled":true}),
+            "save_key",
+            json!({"provider":"DeepSeek","key":"fixture-d"}),
             local,
         )
         .unwrap();
-        let error = invoke(&window, "optimize", arguments, local).unwrap_err();
-        assert!(error.to_string().contains("请先在设置中选择模型"));
+        invoke(
+            &window,
+            "save_settings",
+            json!({"provider":"DeepSeek","model":"deepseek-flash","historyEnabled":true}),
+            local,
+        )
+        .unwrap();
+        assert_eq!(
+            app.state::<AppState>()
+                .credential(old.provider)
+                .read()
+                .unwrap()
+                .as_deref(),
+            Some(secret)
+        );
+        invoke(&window, "delete_key", json!({"provider":"DeepSeek"}), local).unwrap();
+        assert!(
+            invoke(&window, "optimize", arguments, local)
+                .unwrap_err()
+                .to_string()
+                .contains("DeepSeek")
+        );
+        assert!(
+            app.state::<AppState>()
+                .credential(Provider::OpenAI)
+                .read()
+                .unwrap()
+                .is_some()
+        );
         // 保持后续远程来源校验使用的既有配置。
         invoke(
             &window,
             "save_settings",
-            json!({"model":"test-model", "historyEnabled":true}),
+            json!({"model":"gpt-6-luna", "historyEnabled":true}),
             local,
         )
         .unwrap();
@@ -946,8 +987,18 @@ mod ipc_tests {
         );
         assert_eq!(
             app.state::<AppState>().store.settings().unwrap().model,
-            "test-model"
+            "gpt-6-luna"
         );
+    }
+}
+
+impl AppState {
+    /// 只用请求快照的提供商选择对应凭据，不跨槽回退。
+    fn credential(&self, p: Provider) -> &dyn credentials::CredentialStore {
+        match p {
+            Provider::OpenAI => self.credentials.as_ref(),
+            Provider::DeepSeek => self.deepseek.as_ref(),
+        }
     }
 }
 
@@ -955,6 +1006,8 @@ mod ipc_tests {
 struct PublicSettings {
     settings: Settings,
     key_configured: bool,
+    keys: std::collections::BTreeMap<Provider, bool>,
+    catalog: std::collections::BTreeMap<Provider, &'static [&'static str]>,
     shortcut_error: Option<String>,
     popup_error: Option<String>,
 }
@@ -984,9 +1037,18 @@ fn get_settings<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<PublicSettings, String> {
+    let settings = state.store.settings()?;
+    let mut keys = std::collections::BTreeMap::new();
+    let mut catalog = std::collections::BTreeMap::new();
+    for p in [Provider::OpenAI, Provider::DeepSeek] {
+        keys.insert(p, state.credential(p).read()?.is_some());
+        catalog.insert(p, p.models());
+    }
     Ok(PublicSettings {
-        settings: state.store.settings()?,
-        key_configured: state.credentials.read()?.is_some(),
+        key_configured: keys[&settings.provider],
+        settings,
+        keys,
+        catalog,
         popup_error: app
             .try_state::<popup::Popup>()
             .and_then(|popup| popup.startup_error()),
@@ -1038,24 +1100,41 @@ fn save_shortcut(
 fn save_settings(
     state: State<'_, AppState>,
     model: String,
+    provider: Option<Provider>,
+    effort: Option<Effort>,
     history_enabled: bool,
 ) -> Result<Settings, String> {
-    state
-        .store
-        .save_user_settings(model.trim(), history_enabled)?;
+    let provider = provider.unwrap_or_default();
+    provider.validate(&model)?;
+    state.store.save_profile(
+        provider,
+        &model,
+        effort.unwrap_or_default(),
+        history_enabled,
+    )?;
     state.store.settings()
 }
 
 /// 将用户刚输入的密钥送入系统凭据存储。
 #[tauri::command]
-fn save_key(state: State<'_, AppState>, key: String) -> Result<(), String> {
-    state.credentials.save(&key)
+fn save_key(
+    state: State<'_, AppState>,
+    key: String,
+    provider: Option<Provider>,
+) -> Result<(), String> {
+    state.credential(provider.unwrap_or_default()).save(&key)
 }
 
 /// 删除本应用保存的密钥。
 #[tauri::command]
-fn delete_key(state: State<'_, AppState>) -> Result<(), String> {
-    state.credentials.delete()
+fn delete_key(state: State<'_, AppState>, provider: Option<Provider>) -> Result<(), String> {
+    state.credential(provider.unwrap_or_default()).delete()
+}
+
+/// 测试构建只有在隔离模式才禁用系统剪贴板读写。
+fn private_clipboard() -> bool {
+    cfg!(all(debug_assertions, feature = "private-desktop-test"))
+        && std::env::var_os("PROMPTLY_PRIVATE_APP_DESKTOP").is_some()
 }
 
 /// 为新请求分配版本号；原有请求随后返回时不得保存结果。
@@ -1077,7 +1156,10 @@ async fn begin_operation(
         state.requests.start(&state.store)?.0
     };
     // 手动请求建立新基准；快捷键请求沿用捕获时的基准，不得悄悄重置。
-    let marker = if from_capture {
+    // 隔离桌面仍与用户共享系统剪贴板，工作台测试不采集基准。
+    let marker = if private_clipboard() {
+        None
+    } else if from_capture {
         clipboard_marker
     } else {
         tauri::async_runtime::spawn_blocking(clipboard::snapshot)
@@ -1109,21 +1191,76 @@ async fn optimize(
     original: String,
     mode: String,
 ) -> Result<Delivered, String> {
-    generate(&state, &state.requests, ticket, original, mode).await
+    let pending = request_generation(
+        &state,
+        &state.requests,
+        ticket,
+        original,
+        mode,
+        state.store.settings()?,
+    )
+    .await?;
+    state
+        .requests
+        .revision
+        .if_current(ticket, || Ok(pending.commit(&state.store)))?
+        .ok_or_else(|| "请求已取消或被新请求取代".into())
+}
+
+/// 网络响应在提交前没有历史和剪贴板副作用。两个窗口分别决定当前票据能否提交。
+struct PendingGeneration {
+    permit: Option<HistoryPermit>,
+    original: String,
+    mode: String,
+    model: String,
+    result: model::Optimized,
+}
+impl PendingGeneration {
+    fn commit(self, store: &Store) -> Delivered {
+        let Self {
+            permit,
+            original,
+            mode,
+            model,
+            result,
+        } = self;
+        let (history_id, history_warning) = match store.save_generation(
+            permit,
+            &original,
+            &result.optimized_text,
+            &mode,
+            &model,
+            &result.questions,
+        ) {
+            Ok(id) => (id, None),
+            Err(error) => (None, Some(error)),
+        };
+        Delivered {
+            optimized_text: result.optimized_text,
+            questions: result.questions,
+            history_id,
+            history_warning,
+        }
+    }
 }
 
 /// 两个窗口共享模型和历史规则，各自持有独立票据，浮窗关闭不会取消工作台的任务。
-async fn generate(
+async fn request_generation(
     state: &AppState,
     requests: &RequestCoordinator,
     ticket: u64,
     original: String,
     mode: String,
-) -> Result<Delivered, String> {
+    settings: Settings,
+) -> Result<PendingGeneration, String> {
     // 请求排队期间若已被取消，就不再读取凭据或向服务端发送文本。
     let permit = requests.history_permit(ticket)?;
-    let settings = state.store.settings()?;
-    let key = state.credentials.read()?.ok_or("请先配置 OpenAI API Key")?;
+    let provider = settings.provider;
+    let key = state
+        .credential(provider)
+        .read()?
+        .ok_or_else(|| format!("请先配置 {} API Key", provider.name()))?;
+    provider.validate(&settings.model)?;
     let result = requests
         .revision
         .run(ticket, async {
@@ -1131,33 +1268,15 @@ async fn generate(
             if std::env::var_os("PROMPTLY_PRIVATE_APP_DESKTOP").is_some() {
                 return private_app_test::synthetic_result(&settings.model, &original, &mode);
             }
-            model::optimize(&key, &settings.model, &original, &mode).await
+            model::configured(&key, &settings, &original, &mode).await
         })
         .await?;
-    // 请求返回和最终提交之间也可能发生取消，必须继续在版本锁内核对。
-    let (history_id, history_warning) = requests
-        .revision
-        .if_current(ticket, || {
-            Ok(
-                match state.store.save_generation(
-                    permit,
-                    &original,
-                    &result.optimized_text,
-                    &mode,
-                    &settings.model,
-                    &result.questions,
-                ) {
-                    Ok(id) => (id, None),
-                    Err(error) => (None, Some(error)),
-                },
-            )
-        })?
-        .ok_or("请求已取消或被新请求取代")?;
-    Ok(Delivered {
-        optimized_text: result.optimized_text,
-        questions: result.questions,
-        history_id,
-        history_warning,
+    Ok(PendingGeneration {
+        permit,
+        original,
+        mode,
+        model: settings.model,
+        result,
     })
 }
 
@@ -1179,7 +1298,13 @@ async fn copy_body(
 ) -> Result<CopyFeedback, String> {
     #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
     if std::env::var_os("PROMPTLY_PRIVATE_APP_DESKTOP").is_some() {
-        return Err("测试环境禁止复制".into());
+        clipboard::validate_output(&text)?;
+        return finish_manual_copy(
+            &state.store,
+            state.store.begin_edit(history_id),
+            &text,
+            popup::test_copy(&text),
+        );
     }
     clipboard::validate_output(&text)?;
     // 先快照保存许可。读取许可失败只影响历史记录，仍要完成用户明确要求的复制。
@@ -1213,6 +1338,9 @@ async fn auto_copy(
     marker: Option<clipboard::Marker>,
     text: String,
 ) -> Result<String, String> {
+    if private_clipboard() {
+        return Ok("skipped".into());
+    }
     let Some(marker) = marker else {
         return Ok("skipped".into());
     };
@@ -1382,7 +1510,16 @@ pub fn run() {
             #[cfg(not(all(debug_assertions, feature = "private-desktop-test")))]
             let credentials: Arc<dyn credentials::CredentialStore> =
                 Arc::new(credentials::WindowsCredentials::default());
+            #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+            let deepseek: Arc<dyn credentials::CredentialStore> = if testing {
+                Arc::new(private_app_test::TestCredentials::default())
+            } else {
+                Arc::new(credentials::WindowsCredentials::deepseek())
+            };
+            #[cfg(not(all(debug_assertions, feature = "private-desktop-test")))]
+            let deepseek = Arc::new(credentials::WindowsCredentials::deepseek());
             app.manage(AppState {
+                deepseek,
                 store,
                 credentials,
                 requests: RequestCoordinator::default(),
@@ -1470,6 +1607,7 @@ pub fn run() {
         .invoke_handler(app_command_handler![
             save_shortcut,
             popup::set_popup_enabled,
+            popup::popup_opacity,
             popup::selection_snapshot,
             popup::fit_selection,
             popup::selection_action,

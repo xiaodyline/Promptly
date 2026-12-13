@@ -108,3 +108,40 @@ input:not([type="checkbox"]):focus {
   .settings input:not([type="checkbox"]) { padding-block: 7px; }
   .settings .toggle { margin-top: 9px; }
 }
+
+/* 配置表单共享间距，帮助不占据说明段落的高度。 */
+.settings-grid .settings { padding: 20px; }
+.settings-grid .settings form, .settings > label, .field-heading, .slider-heading { margin-top: 14px; }
+.settings-grid .settings .model-settings { padding-top: 14px; }
+.settings-grid label { font-size: 14px; font-weight: 550; }
+.settings-grid label span { font-size: 13px; }
+.settings-grid select { width:100%; border:1px solid #d7dae6; border-radius:9px; padding:9px 12px; color:inherit; font:inherit; background:white; }
+.settings .inline-actions, .model-settings .primary { margin-top:12px; }
+.field-heading, .history-toggle, .slider-heading, .privacy-link { display:flex; align-items:center; gap:7px; }
+.settings-grid .field-heading label, .settings-grid .toggle { margin:0; }
+.field-heading { margin-bottom:7px; }
+.slider-heading { justify-content:space-between; }
+.settings-grid input[type=range] { accent-color:var(--accent); padding:0; margin:10px 0; }
+.opacity-preview { background:linear-gradient(115deg,#352969,#8780e8); padding:8px; border-radius:10px; }
+.opacity-preview span { margin:auto; padding:6px 18px; border-radius:8px; font-weight:600; font-size:13px; color:#4634ab; }
+.help { display:inline-flex; color:var(--muted); border-radius:50%; padding:2px; }
+.help:hover, .help:focus { color:var(--accent); }
+.help [role=tooltip] { position:fixed; width:300px; z-index:50; background:#22263f; color:white; padding:10px 14px; font:400 13px/1.65 'Microsoft YaHei UI',sans-serif; border-radius:9px; text-align:left; white-space:normal; box-shadow:0 4px 20px #17184026; }
+.privacy-link { color:var(--muted); font-size:13px; }
+.toasts { position:fixed; z-index:60; pointer-events:none; top:78px; left:50%; transform:translateX(-50%); width:max-content; max-width:85%; display:grid; justify-items:center; gap:6px; }
+.toast { display:flex; align-items:center; gap:8px; background:#242840; color:white; padding:10px 16px; border-radius:10px; box-shadow:0 4px 16px #24284028; font:500 14px/1.5 'Microsoft YaHei UI',sans-serif; overflow-wrap:anywhere; }
+.toast.success .icon { color:#72e4be; }
+.toast.error .icon, .toast.warning .icon { color:#ffad98; }
+@media(max-width:680px){ .settings-grid { grid-template-columns: minmax(0,1fr); } }
+
+.settings-side .settings form button[type=submit] { margin-top:10px; }
+
+@media(max-height:670px) {
+  .settings-page .page-title { display:none; }
+  .settings-grid .settings, .settings-grid .popup-setting { padding:12px 15px; }
+  .settings-grid .settings form, .settings > label, .field-heading, .slider-heading,
+  .settings .inline-actions, .model-settings .primary { margin-top:7px; }
+  .settings-grid .settings .model-settings { padding-top:7px; }
+  .settings-grid select, .settings-grid input:not([type=checkbox]):not([type=range]) { padding-block:6px; }
+  .settings-side { gap:10px; }
+}

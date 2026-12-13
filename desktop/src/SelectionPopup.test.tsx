@@ -7,13 +7,13 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: ipc.listen }));
 
 const source = { id: 1, text: '测试原文', pinned: false, revision: 0 };
-const response = { optimized_text: '优化后的正文', questions: ['是否保留示例？'], history_id: 8, history_warning: null };
+const response = { copied:true, optimized_text: '优化后的正文', questions: ['是否保留示例？'], history_id: 8, history_warning: null };
 let refresh: () => Promise<void>;
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   ipc.listen.mockReset().mockImplementation(async (_event, handler) => {
-    refresh = handler;
+    if (_event === 'promptly-selection-changed') refresh = handler;
     return () => {};
   });
   ipc.invoke.mockReset().mockImplementation(async (command: string) => {
@@ -31,43 +31,48 @@ function click(name: string) { fireEvent.click(screen.getByRole('button', { name
 describe('划词浮窗', () => {
   it('预览时只读取选区，明确选择模式才生成，编辑后只复制正文', async () => {
     render(<SelectionPopup />);
-    await screen.findByText(source.text);
+    await screen.findByText('润色');
+    expect(screen.queryByText(source.text)).toBeNull();
     expect(ipc.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['selection_snapshot']);
-    click('增强');
+    click('润色');
     const result = await screen.findByLabelText('优化结果');
     expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', { id: 1, mode: 'enhance', revision: 1 });
-    expect(screen.getByText('增强结果')).toBeTruthy();
+    expect(screen.getByText('润色结果')).toBeTruthy();
     expect(screen.getByText('是否保留示例？')).toBeTruthy();
     expect(ipc.invoke.mock.calls.some(([cmd]) => cmd.includes('copy'))).toBe(false);
     fireEvent.change(result, { target: { value: '手动修改' } });
     click('复制');
     await screen.findByText('已复制');
-    expect(ipc.invoke).toHaveBeenCalledWith('copy_selection', { id: 1, text: '手动修改' });
+    expect(ipc.invoke).toHaveBeenCalledWith('copy_selection', { id: 1, version:1, text: '手动修改' });
     fireEvent.change(result, { target: { value: ' ' } });
     expect(screen.getByRole('button', { name: '复制' }).hasAttribute('disabled')).toBe(true);
+    expect((screen.getByRole('button',{name:'重新润色'}) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(result,{target:{value:'丙'}});
     click('简洁');
     await screen.findByText('简洁结果');
-    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', { id: 1, mode: 'concise', revision: 3 });
+    expect(await screen.findByText('简洁完成，已复制到剪贴板')).toBeTruthy();
+    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', { id: 1, mode: 'concise', revision: 3, version:1, draft:'丙' });
   });
 
   it('取消和新划词均不接收旧请求，关闭后不再保留正文', async () => {
     render(<SelectionPopup />);
-    await screen.findByText(source.text);
+    await screen.findByText('润色');
+    expect(screen.queryByText(source.text)).toBeNull();
     let resolve!: (result: typeof response) => void;
     const defer = () => ipc.invoke.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     defer();
     click('简洁');
     click('取消');
-    await screen.findByText('增强');
+    await screen.findByText('润色');
     expect(ipc.invoke).toHaveBeenCalledWith('selection_action', { id: 1, action: 'cancel', revision: 2 });
     await act(async () => resolve(response));
     expect(screen.queryByLabelText('优化结果')).toBeNull();
     defer();
-    click('增强');
+    click('润色');
     ipc.invoke.mockResolvedValueOnce({ ...source, id: 2, text: '新选区' });
     await act(refresh);
     await act(async () => resolve(response));
-    expect(screen.getByText('新选区')).toBeTruthy();
+    expect(screen.queryByText('新选区')).toBeNull();
     expect(screen.queryByLabelText('优化结果')).toBeNull();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(ipc.invoke).toHaveBeenCalledWith('selection_action', { id: 2, action: 'dismiss' });
@@ -78,22 +83,42 @@ describe('划词浮窗', () => {
 
   it('保留原文和可用结果，固定、配置入口和错误反馈使用当前选区编号', async () => {
     render(<SelectionPopup />);
-    await screen.findByText(source.text);
+    await screen.findByText('润色');
+    expect(screen.queryByText(source.text)).toBeNull();
+    ipc.invoke.mockRejectedValueOnce('请先配置 OpenAI API Key');
+    click('润色');
+    await screen.findByText('请先配置 OpenAI API Key');
+    expect(screen.queryByText(source.text)).toBeNull();
+    click('简洁');
+    await screen.findByLabelText('优化结果');
     click('固定浮窗');
     await screen.findByRole('button', { name: '取消固定' });
     expect(ipc.invoke).toHaveBeenCalledWith('selection_action', { id: 1, action: 'pin' });
-    ipc.invoke.mockRejectedValueOnce('请先配置 OpenAI API Key');
-    click('增强');
-    await screen.findByText('请先配置 OpenAI API Key');
-    expect(screen.getByText(source.text)).toBeTruthy();
-    click('简洁');
-    await screen.findByLabelText('优化结果');
     ipc.invoke.mockRejectedValueOnce('复制失败，请重试');
     click('复制');
     await screen.findByText('复制失败，请重试');
     expect(screen.getByDisplayValue('优化后的正文')).toBeTruthy();
     click('划词设置');
     expect(ipc.invoke).toHaveBeenCalledWith('selection_action', { id: 1, action: 'settings' });
+  });
+
+  it('未编辑时继续润色结果，编辑后只发新稿，失败保留正文', async () => {
+    render(<SelectionPopup />);
+    await screen.findByText('润色');
+    click('润色');
+    const result = await screen.findByLabelText('优化结果');
+    expect(await screen.findByText('润色完成，已复制到剪贴板')).toBeTruthy();
+    ipc.invoke.mockResolvedValueOnce({...response, copied:false,copy_warning:'复制失败',history_warning:'历史失败'});
+    click('重新润色');
+    expect((result as HTMLTextAreaElement).readOnly).toBe(true);
+    await screen.findByText('复制失败。历史失败');
+    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection',{id:1,version:1,revision:2,mode:'enhance',draft:response.optimized_text});
+    fireEvent.change(result,{ target:{value:'丙'} });
+    ipc.invoke.mockRejectedValueOnce('网络异常');
+    click('重新润色');
+    await screen.findByText('网络异常');
+    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection',{id:1,version:2,revision:3,mode:'enhance',draft:'丙'});
+    expect(screen.getByDisplayValue('丙')).toBeTruthy();
   });
 
   it('快照读取乱序时只显示最后一次选区', async () => {
@@ -105,6 +130,8 @@ describe('划词浮窗', () => {
     await act(refresh);
     await act(async () => resolve(source));
     expect(screen.queryByText(source.text)).toBeNull();
-    expect(screen.getByText('新内容')).toBeTruthy();
+    click('润色');
+    await screen.findByLabelText('优化结果');
+    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection',{id:3,mode:'enhance',revision:1});
   });
 });

@@ -10,42 +10,18 @@
   box-shadow: 0 5px 14px #26245421, 0 1px 3px #2624540d;
 }
 .selection-card :focus-visible { outline-width: 2px; outline-offset: 1px; }
-.popup-header, .popup-footer, .popup-privacy, .popup-pending, .popup-result label, .popup-error {
+.popup-header, .popup-footer, .popup-pending, .popup-result label {
   display: flex;
   align-items: center;
 }
 .popup-header { gap: 2px; margin-bottom: 10px; user-select: none; }
 .popup-header strong { margin-left: 5px; font-size: 15px; font-weight: 700; letter-spacing: -.35px; }
-.popup-count {
-  flex: 1;
-  color: var(--muted);
-  margin-left: 9px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.popup-header button, .popup-source button { width: 27px; height: 27px; color: var(--muted); border-radius: 7px; }
-.popup-header button[aria-pressed="true"], .popup-header button:hover, .popup-source button:hover, .popup-retry:hover:not(:disabled) {
+.popup-header button { width: 27px; height: 27px; color: var(--muted); border-radius: 7px; }
+.popup-header button[aria-pressed="true"], .popup-header button:hover, .popup-retry:hover:not(:disabled) {
   color: var(--accent);
   background: var(--lavender);
 }
 .popup-header button:last-child:hover { color: var(--danger); background: #fff0f3; }
-.popup-source { position: relative; padding: 10px 12px; background: #f5f6fa; border-radius: 10px; }
-.popup-source p {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  font-size: 14px;
-  line-height: 1.65;
-  color: #40465c;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.popup-source:has(button) p { margin-right: 21px; }
-.popup-source p.expanded { display: block; max-height: 114px; overflow-y: auto; }
-.popup-source button { position: absolute; right: 4px; bottom: 6px; }
-.popup-source button[aria-expanded="true"] .icon { transform: rotate(180deg); }
-.popup-result { padding: 13px 3px 0; }
 .popup-result label { gap: 6px; font-size: 13px; font-weight: 600; color: var(--accent); }
 .popup-result textarea {
   display: block;
@@ -72,27 +48,30 @@
   font-size: 12px;
 }
 .popup-result .questions p { margin-top: 1px; }
-.popup-warning, .popup-error {
-  max-height: 64px;
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-  color: var(--warning);
-  font-size: 12px;
-  margin: 10px 2px 0;
-}
-.popup-error { gap: 6px; color: var(--danger); align-items: flex-start; }
-.popup-error .icon { margin-top: 2px; }
 .popup-footer { gap: 8px; padding-top: 12px; }
 .popup-result ~ .popup-footer { margin-top: 12px; border-top: 1px solid var(--rule); }
-.popup-privacy, .popup-pending { gap: 5px; font-size: 12px; color: var(--muted); margin-right: auto; }
-.popup-pending { color: var(--accent); gap: 7px; font-size: 13px; }
+.popup-pending { margin-right: auto; color: var(--accent); gap: 7px; font-size: 13px; }
 .popup-footer button { min-height: 33px; padding: 6px 12px; gap: 5px; border-radius: 8px; }
 .popup-footer .popup-retry { color: #515973; padding-inline: 8px; }
 .popup-copy { margin-left: auto; min-width: 86px; }
 .popup-copy.copied { background: #f5f3ff; border-color: #ccc6fc; color: var(--accent); }
 @media (max-width: 359px) {
   .popup-frame { padding-inline: 6px; }
-  .popup-privacy { font-size: 11px; }
-  .popup-privacy .icon, .popup-header strong { display: none; }
+  .popup-header strong { display: none; }
+  .popup-header img { margin-right:auto; }
   .popup-footer button { padding-inline: 7px; }
 }
+
+/* 操作栏按按钮测量，不受上一次原生窗口大小影响。 */
+.popup-frame.compact { width:max-content; }
+.compact .selection-card { padding:6px 9px; border-radius:14px; }
+.compact-actions { display:flex; align-items:center; gap:5px; }
+.compact-actions button { border-radius:8px; height:33px; min-height:0; padding:5px; color:var(--muted); }
+.compact-actions .quick,.compact-actions .primary { font-size:14px; font-weight:600; padding-inline:10px; gap:5px; }
+.compact-actions .primary { color:white; }
+.compact-actions button:not(.primary):hover { background:var(--lavender); color:var(--accent); }
+.popup-header strong { margin-right:auto; }
+.selection-card .toasts { position:static; transform:none; max-width:100%; width:auto; margin-top:8px; max-height:140px; overflow:auto; pointer-events:auto; }
+.compact .toasts { width:235px; }
+.selection-card .toast { font-size:13px; padding:6px 10px; box-shadow:none; }
+.popup-result .questions { font-size:13px; }

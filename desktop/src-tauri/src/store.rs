@@ -3,7 +3,17 @@ use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Mutex};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub model: String,
+    pub effort: crate::model::Effort,
+}
+
+use crate::model::{Effort, Provider};
+#[derive(Debug, Clone, Serialize)]
 pub struct Settings {
+    pub provider: Provider,
+    pub profiles: std::collections::BTreeMap<Provider, Profile>,
+    pub opacity: u8,
     pub model: String,
     pub history_enabled: bool,
     pub shortcut: String,
@@ -106,8 +116,36 @@ impl Store {
             .optional()
             .map_err(|_| "无法读取设置".to_string())
         };
+        let provider = match get("provider")?.as_deref() {
+            None | Some("OpenAI") => Provider::OpenAI,
+            Some("DeepSeek") => Provider::DeepSeek,
+            _ => return Err("提供商配置无效".into()),
+        };
+        let mut profiles = std::collections::BTreeMap::new();
+        for p in [Provider::OpenAI, Provider::DeepSeek] {
+            // 旧版本仅有 OpenAI 自由输入项，保留未知型号供界面提示重选。
+            let profile = match get(p.name())? {
+                Some(raw) => serde_json::from_str(&raw).map_err(|_| "模型配置损坏")?,
+                None => Profile {
+                    model: if p == Provider::OpenAI {
+                        get("model")?.filter(|m| !m.trim().is_empty())
+                    } else {
+                        None
+                    }
+                    .unwrap_or_else(|| p.models()[0].into()),
+                    effort: Effort::Medium,
+                },
+            };
+            profiles.insert(p, profile);
+        }
         Ok(Settings {
-            model: get("model")?.unwrap_or_default(),
+            opacity: get("opacity")?
+                .and_then(|s| s.parse().ok())
+                .filter(|v| (80..=100).contains(v))
+                .unwrap_or(95),
+            provider,
+            model: profiles[&provider].model.clone(),
+            profiles,
             history_enabled: get("history_enabled")?.as_deref() == Some("true"),
             shortcut: get("shortcut")?.unwrap_or_else(|| "Ctrl+Alt+Shift+P".into()),
             // 新安装、旧版升级及未知配置都需用户主动开启，才会观察划词手势。
@@ -116,11 +154,29 @@ impl Store {
     }
 
     /// 只更新用户设置字段，避免和并发修改快捷键时互相覆盖。
+    #[cfg(test)]
     pub fn save_user_settings(&self, model: &str, history_enabled: bool) -> Result<(), String> {
+        self.save_profile(Provider::OpenAI, model, Effort::Medium, history_enabled)
+    }
+
+    /// 只更新当前提供商的选项，事务内同步切换生效目标和历史许可。
+    pub fn save_profile(
+        &self,
+        provider: Provider,
+        model: &str,
+        effort: Effort,
+        history_enabled: bool,
+    ) -> Result<(), String> {
+        let profile = serde_json::to_string(&Profile {
+            model: model.into(),
+            effort,
+        })
+        .map_err(|_| "无法编码配置")?;
         let mut conn = self.0.lock().map_err(|_| "设置暂时不可用".to_string())?;
         let tx = conn.transaction().map_err(|_| "无法保存设置".to_string())?;
         for (name, value) in [
-            ("model", model),
+            ("provider", provider.name()),
+            (provider.name(), profile.as_str()),
             (
                 "history_enabled",
                 if history_enabled { "true" } else { "false" },
@@ -139,6 +195,22 @@ impl Store {
             .map_err(|_| "无法更新历史保存状态")?;
         }
         tx.commit().map_err(|_| "无法保存设置".to_string())
+    }
+
+    /// 拖动结束独立落盘，避免连带提交模型草稿。
+    pub fn save_opacity(&self, value: u8) -> Result<(), String> {
+        if !(80..=100).contains(&value) {
+            return Err("不透明度超出范围".into());
+        }
+        self.0
+            .lock()
+            .map_err(|_| "设置暂时不可用")?
+            .execute(
+                "INSERT OR REPLACE INTO settings(name,value) VALUES('opacity',?1)",
+                [value.to_string()],
+            )
+            .map_err(|_| "无法保存不透明度")?;
+        Ok(())
     }
 
     /// 划词开关立即生效，独立写入以免顺带提交尚未确认的模型或历史草稿。
@@ -394,6 +466,34 @@ mod tests {
         assert_eq!(rows[1].created_at, "2026-01-01 00:00:00");
         assert_eq!(rows[0].id, 43);
         assert!(rows.iter().all(|row| row.questions.is_empty()));
+    }
+
+    #[test]
+    fn profiles_survive_restart_and_legacy_model_is_not_reassigned() {
+        let s = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+        assert_eq!(s.settings().unwrap().model, "gpt-5.4-mini");
+        assert_eq!(s.settings().unwrap().opacity, 95);
+        for old in ["gpt-6-luna", "other"] {
+            s.0.lock()
+                .unwrap()
+                .execute("INSERT OR REPLACE INTO settings VALUES('model',?1)", [old])
+                .unwrap();
+            assert_eq!(s.settings().unwrap().model, old);
+        }
+        s.save_profile(Provider::DeepSeek, "deepseek-flash", Effort::High, true)
+            .unwrap();
+        assert!(s.save_opacity(79).is_err());
+        assert!(s.save_opacity(101).is_err());
+        s.save_opacity(80).unwrap();
+        s.save_opacity(100).unwrap();
+        let cfg = Store::from_connection(s.0.into_inner().unwrap())
+            .unwrap()
+            .settings()
+            .unwrap();
+        assert_eq!(cfg.opacity, 100);
+        assert_eq!(cfg.provider, Provider::DeepSeek);
+        assert_eq!(cfg.profiles[&Provider::OpenAI].model, "other");
+        assert_eq!(cfg.profiles[&cfg.provider].effort, Effort::High);
     }
 
     #[test]

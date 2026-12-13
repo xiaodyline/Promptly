@@ -24,10 +24,11 @@ function mockDesktop() {
   const sample = {
     original: '帮我整理一份项目周报，重点说下进度、遇到的问题和下周的工作，不要超过 500 字。',
     result: '请撰写一份 500 字以内的项目周报，涵盖本周进度、遇到的问题及下周工作计划。',
-    model: 'example-model', mode: 'enhance', questions: ['本周有哪些具体进展和问题？'],
+    model: 'gpt-5.4-mini', mode: 'enhance', questions: ['本周有哪些具体进展和问题？'],
     created_at: '2026-12-10 06:31:00', id: 8,
   };
-  const settings = { model: sample.model, history_enabled: true, shortcut: 'Ctrl+Alt+Shift+P', popup_enabled: false };
+  const catalog = { OpenAI:[sample.model,'model-'.repeat(120)],DeepSeek:['deepseek-flash','deepseek-v4-pro'] };
+  const settings = { provider:'OpenAI',opacity:95,profiles:{OpenAI:{model:sample.model,effort:'medium'},DeepSeek:{model:'deepseek-flash',effort:'medium'}},model: sample.model, history_enabled: true, shortcut: 'Ctrl+Alt+Shift+P', popup_enabled: false };
   let history = [
     sample,
     { ...sample, id: 7, mode: 'concise', created_at: '2026-12-09 02:12:00', original: '我有一份用户反馈，麻烦你看看能不能帮我把重复意见合并一下。', result: '请合并用户反馈中重复的意见。' },
@@ -46,17 +47,18 @@ function mockDesktop() {
         case 'plugin:event|unlisten': case 'note_editor_edit': case 'take_capture': case 'cancel_operation': return null;
         case 'set_popup_enabled': return args.enabled;
         case 'selection_snapshot': return { id: 7, text: longPopup ? sample.original.repeat(50) : sample.original, pinned: false, revision: 0 };
-        case 'fit_selection': window.popupHeight = args.height; return;
+        case 'popup_opacity': return;
+        case 'fit_selection': window.popupWidth=args.width; window.popupHeight = args.height; return;
         case 'selection_action': return;
         case 'optimize_selection':
-          return { optimized_text: longPopup ? '长结果'.repeat(300) : sample.result,
+          return { copied:true, optimized_text: longPopup ? '长结果'.repeat(300) : sample.result,
             questions: longPopup ? ['X'.repeat(600), '问题'.repeat(300)] : sample.questions,
             history_id: null, history_warning: null };
         case 'get_settings':
           if (location.search === '?first') {
-            return { settings: { ...settings, model: '', history_enabled: false }, key_configured: false, shortcut_error: null };
+            return {catalog,keys:{OpenAI:false,DeepSeek:false}, settings: { ...settings, model: '', history_enabled: false }, key_configured: false, shortcut_error: null };
           }
-          return { settings, key_configured: true, shortcut_error: null };
+          return { catalog,keys:{OpenAI:true,DeepSeek:false},settings, key_configured: true, shortcut_error: null };
         case 'begin_operation': return { ticket: ++ticket, clipboard_marker: null };
         case 'optimize': {
           // 由测试明确放行，复现生成过程中编辑旧结果的分支。
@@ -112,7 +114,7 @@ async function verifyLayout(page, width, stage, controls = []) {
 
 /** 所有窗口只读取本次 dist 和合成数据，阻止测试页面意外连接外部资源。 */
 async function createPage(browser, width, height) {
-    const page = await browser.newPage({ viewport: { width, height }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
+    const page = await browser.newPage({ deviceScaleFactor:width===340 || width===944 ? 1.5 : 1, viewport: { width, height }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
     const errors = [];
     page.setDefaultTimeout(5000);
     page.on('pageerror', (error) => errors.push(error.message));
@@ -139,7 +141,7 @@ async function popupLayout(page, stage, controls) {
   assert.ok(height <= 600, '浮窗不应超过最高限制 ' + height);
   const { width } = page.viewportSize();
   await page.setViewportSize({ width, height });
-  await verifyLayout(page, width, stage, ['固定浮窗', '关闭浮窗', ...controls]);
+  await verifyLayout(page, width, stage, ['关闭浮窗', ...controls]);
   assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1));
 }
 
@@ -149,29 +151,37 @@ try {
     const { page, errors } = await createPage(browser, width, 188);
     const button = (name) => page.getByRole('button', { name, exact: true });
     await page.goto(origin + '/?popup');
-    await popupLayout(page, 'preview', ['简洁', '增强']);
-    await button('增强').click();
+    await page.waitForFunction(() => window.popupWidth > 0);
+    const compactWidth = await page.evaluate(() => window.popupWidth);
+    assert.ok(compactWidth < 330 && compactWidth >= 240);
+    await page.setViewportSize({width:compactWidth,height:188});
+    await page.evaluate(dark => { document.body.style.background = dark ? '#242840' : '#fff'; }, width === 340);
+    await popupLayout(page, 'preview', ['简洁', '润色']);
+    await button('润色').click();
     await button('复制').waitFor();
-    await popupLayout(page, 'popup-result', ['简洁', '增强', '复制']);
+    await page.setViewportSize({width,height:400});
+    await page.getByText('润色完成，已复制到剪贴板').waitFor();
+    await popupLayout(page, 'popup-result', ['固定浮窗','简洁', '重新润色', '复制']);
+    assert.ok(await page.locator('.toast').evaluate(node=>node.getBoundingClientRect().bottom<=innerHeight));
     await button('复制').click();
     await button('已复制').waitFor();
     await page.goto(origin + '/?popup-long');
-    await button('展开原文').click();
+    assert.equal(await page.locator('.popup-source').count(),0);
     await button('简洁').click();
     await button('复制').waitFor();
-    await popupLayout(page, 'popup-long', ['收起原文', '复制']);
-    await button('收起原文').click();
-    await popupLayout(page, 'popup-collapsed', ['展开原文', '复制']);
+    await popupLayout(page, 'popup-long', ['重新润色', '复制']);
+    await button('重新润色').click();
+    await page.getByText('润色完成，已复制到剪贴板').waitFor();
     assert.deepEqual(errors, []);
     await page.close();
-    console.log(width + ' 划词预览、展开、长文本和操作范围通过');
+    console.log(width + ' 紧凑操作栏、展开、长文本和操作范围通过');
   }
-  for (const [width, height] of [[1060, 760], [760, 580], [880, 650], [1440, 900], [744, 542]]) {
+  for (const [width, height] of [[1060, 760], [760, 580], [944, 730], [880, 650], [1440, 900], [744, 542]]) {
     const { page, errors } = await createPage(browser, width, height);
     await page.goto(origin);
     const button = (name) => page.getByRole('button', { name, exact: true });
     const original = page.getByLabel('原始需求', { exact: true });
-    await button('example-model').waitFor();
+    await button('gpt-5.4-mini').waitFor();
     await verifyLayout(page, width, 'workspace', ['开始优化', '复制']);
     await original.fill('帮我整理一份项目周报，重点说下进度、遇到的问题和下周的工作，不要超过 500 字。');
     await original.press('Control+Enter');
@@ -180,6 +190,7 @@ try {
     await verifyLayout(page, width, 'result', ['重新生成', '复制']);
     await button('复制').click();
     await button('已复制').waitFor();
+    await page.getByText('已复制优化正文。').waitFor();
     await verifyLayout(page, width, 'copied', ['重新生成', '已复制']);
     await original.fill('把本周项目进展、遗留问题和下周计划整理成周报，这次控制在 300 字以内。');
     await button('开始优化').click();
@@ -219,7 +230,7 @@ try {
     await page.getByRole('switch', { name: '划词后自动显示浮窗' }).click();
     await page.getByText('划词浮窗已开启。').waitFor();
     await verifyLayout(page, width, 'popup-enabled');
-    await page.getByLabel('模型', { exact: true }).fill('model-'.repeat(120));
+    await page.getByLabel('模型', { exact: true }).selectOption('model-'.repeat(120));
     await button('保存设置').click();
     await page.getByText('设置已保存。').waitFor();
     await verifyLayout(page, width, 'settings-long');
@@ -228,7 +239,7 @@ try {
     await page.goto(origin + '/?first');
     await button('配置 API Key').waitFor();
     await verifyLayout(page, width, 'first', ['配置 API Key', '开始优化']);
-    await page.getByText('详细说明').click();
+    await page.getByLabel('发送与复制说明').focus();
     assert.ok(await page.getByText(/OpenAI 可能按其 API 数据政策保留部分内容/).isVisible());
     await button('配置 API Key').click();
     await page.getByLabel('API Key', { exact: true }).fill('synthetic-placeholder');
