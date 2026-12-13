@@ -29,6 +29,31 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function click(name: string) { fireEvent.click(screen.getByRole('button', { name })); }
 
 describe('划词浮窗', () => {
+  it.each(['pointer', 'Enter', ' '])('按下凭据仅用于本轮，生成 IPC 延迟不重新取值 %s', async kind => {
+    const fallback = ipc.invoke.getMockImplementation()!;
+    let nonce = 0;
+    ipc.invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === 'arm_selection') return ++nonce;
+      if (cmd === 'optimize_selection' && nonce === 2) throw '模型响应中断，请重试';
+      return fallback(cmd, args);
+    });
+    render(<SelectionPopup />);
+    for (const name of ['增强', '简洁', '重试']) {
+      const button = await screen.findByRole('button', { name });
+      if (kind === 'pointer') {
+        await act(async () => { fireEvent.pointerDown(button, {button:0}); });
+        fireEvent.click(button, {detail:1});
+      } else {
+        await act(async () => { fireEvent.keyDown(button, {key:kind}); });
+        fireEvent.keyUp(button, {key:kind});
+      }
+      await waitFor(() => expect(ipc.invoke.mock.calls.filter(([c])=>c==='optimize_selection').at(-1)?.[1].input.activation).toBe(nonce));
+      if (name === '增强') await screen.findByLabelText('优化结果');
+    }
+    expect(nonce).toBe(3);
+    await screen.findByDisplayValue(response.optimized_text);
+  });
+
   it.each(['一个水平', '「等等……」', 'const copy = [...items];', '原文......'])(
     '逐字符到达后复制和再提交只使用原样正文 %s', async text => {
       render(<SelectionPopup />);

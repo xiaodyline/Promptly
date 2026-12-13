@@ -1716,6 +1716,7 @@ pub fn run() {
             popup::set_popup_enabled,
             popup::set_popup_auto_copy,
             popup::popup_opacity,
+            popup::arm_selection,
             popup::selection_snapshot,
             popup::fit_selection,
             popup::selection_action,

@@ -71,6 +71,26 @@ fn external(target: &Anchor) -> bool {
     pid != 0 && pid != std::process::id()
 }
 
+/// 只在浮窗收到按下事件时查询对应按键，不安装全局键盘监听。
+pub(super) fn activation_held(hwnd: isize, kind: &str) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_SPACE};
+    match kind {
+        "pointer" => {
+            cursor_target().is_some_and(|p| p.hwnd == hwnd)
+                && pressed(if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+                    VK_RBUTTON
+                } else {
+                    VK_LBUTTON
+                })
+        }
+        "Enter" | " " => {
+            capture::foreground_window() == hwnd
+                && pressed(if kind == "Enter" { VK_RETURN } else { VK_SPACE })
+        }
+        _ => false,
+    }
+}
+
 fn pressed(button: VIRTUAL_KEY) -> bool {
     // 高位是当前状态；低位的历史点击可能已被其他进程读取。
     unsafe { GetAsyncKeyState(button.0.into()) < 0 }

@@ -152,7 +152,44 @@ function SelectionCard({ selection }: { selection: Selection }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [id]);
 
-  async function run(next: Mode | 'copy', retry = false) {
+  // 只接受在按钮释放前已经返回的原生凭据，迟到的响应不能补作点击基准。
+  const armed = useRef<{button: HTMLButtonElement; kind: string; nonce?: number} | null>(null);
+  function activationProps(mode: Mode, retry = false) {
+    function arm(button: HTMLButtonElement, kind: string) {
+      const pending = { button, kind };
+      armed.current = pending;
+      void invoke<number | null>('arm_selection', { id, revision: operation.current + 1, kind })
+        .then(nonce => {
+          if (nonce && armed.current === pending) armed.current.nonce = nonce;
+        }).catch(() => {});
+    }
+    function submit(button: HTMLButtonElement, kind: string) {
+      const current = armed.current;
+      armed.current = null;
+      void run(mode, retry, current?.button === button && current.kind === kind ? current.nonce : undefined);
+    }
+    return {
+      onPointerDown(e: React.PointerEvent<HTMLButtonElement>) {
+        if (e.button === 0) arm(e.currentTarget, 'pointer');
+      },
+      onPointerCancel() { armed.current = null; },
+      onBlur() { armed.current = null; },
+      onKeyDown(e: React.KeyboardEvent<HTMLButtonElement>) {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        if (!e.repeat) arm(e.currentTarget, e.key);
+      },
+      onKeyUp(e: React.KeyboardEvent<HTMLButtonElement>) {
+        if (armed.current?.button === e.currentTarget && armed.current.kind === e.key) {
+          e.preventDefault();
+          submit(e.currentTarget, e.key);
+        }
+      },
+      onClick(e: React.MouseEvent<HTMLButtonElement>) { submit(e.currentTarget, e.detail ? 'pointer' : 'assistive'); },
+    };
+  }
+
+  async function run(next: Mode | 'copy', retry = false, activation?: number) {
     if (busy.current || (result && !result.optimized_text.trim())) return;
     busy.current = true;
     stream.skip();
@@ -172,7 +209,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
       } else if (next !== 'copy') {
         const preview = stream.begin();
         const value = await invoke<Delivery>('optimize_selection', {
-          input: { id, mode: next, revision, ...(retry && { retry }),
+          input: { id, mode: next, revision, ...(activation ? { activation } : {}), ...(retry && { retry }),
             ...(result && { version: result.version, draft: result.optimized_text }) },
           onProgress: preview.channel(),
         });
@@ -223,14 +260,14 @@ function SelectionCard({ selection }: { selection: Selection }) {
     <section className="selection-card" aria-label="划词浮窗" style={{ backgroundColor: 'rgb(255 255 255 / ' + (selection.opacity ?? 95) + '%)' }}>
       {compact ? <div className="compact-actions">
         <img src="/promptly.svg" width="22" height="22" alt="" />
-        <button className="quick" onClick={() => void run('concise')}><Icon name="concise" size={16} />简洁</button>
-        <button className="primary" onClick={() => void run('enhance')}><Icon name="enhance" size={16} />{modeLabel('enhance')}</button>
-        {failed && <button className="retry-stream" onClick={() => void run(failed, true)}>重试</button>}
+        <button className="quick" {...activationProps('concise')}><Icon name="concise" size={16} />简洁</button>
+        <button className="primary" {...activationProps('enhance')}><Icon name="enhance" size={16} />{modeLabel('enhance')}</button>
+        {failed && <button className="retry-stream" {...activationProps(failed, true)}>重试</button>}
         {buttons}
       </div> : <header className="popup-header">
         <img src="/promptly.svg" width="23" height="23" alt="" />
         <strong>Promptly</strong>
-        {failed && <button className="retry-stream" onClick={() => void run(failed, true)}>重试</button>}
+        {failed && <button className="retry-stream" {...activationProps(failed, true)}>重试</button>}
         <button aria-label={pinned ? '取消固定' : '固定浮窗'} aria-pressed={pinned}
           title={pinned ? '取消固定' : '固定后保留本次选区'} onClick={() => void act(pinned ? 'unpin' : 'pin')}>
           <Icon name="pin" size={16} />
@@ -268,7 +305,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
         </> : <>
           {(['concise','enhance'] as const).map(mode =>
             <button key={mode} className="popup-retry" title="使用当前正文继续改写"
-              disabled={!!task || !result?.optimized_text.trim()} onClick={() => void run(mode)}>
+              disabled={!!task || !result?.optimized_text.trim()} {...activationProps(mode)}>
               <Icon name={mode} size={16} />{modeLabel(mode)}
             </button>)}
           {result && <button className={copied ? 'secondary popup-copy copied' : 'primary popup-copy'} title={copied ? '再次复制当前正文' : '复制当前正文'}

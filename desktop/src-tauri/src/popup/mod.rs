@@ -16,7 +16,8 @@ const EXPIRED: &str = "选区已关闭或被新选区取代";
 pub(super) fn allows(label: &str, command: &str) -> bool {
     let popup_only = matches!(
         command,
-        "selection_snapshot"
+        "arm_selection"
+            | "selection_snapshot"
             | "fit_selection"
             | "selection_action"
             | "optimize_selection"
@@ -57,6 +58,8 @@ pub(super) struct Selection {
     generated: Option<Generated>,
     #[serde(skip)]
     anchor: Anchor,
+    #[serde(skip)]
+    activation: Option<Activation>,
 }
 
 /// 提交边界之前允许取消，之后只允许抑制尚未派发的过期交付。
@@ -78,7 +81,26 @@ struct Generated {
     delivery: PopupResult,
 }
 
+/// 只存一次按下到释放之间的基准，不保存键值、剪贴板内容或窗口外的操作。
+#[derive(Clone)]
+struct Activation {
+    nonce: u64,
+    revision: u64,
+    sequence: Option<u32>,
+    permit: Option<u64>,
+    at: std::time::Instant,
+}
+
 impl Selection {
+    /// 任何一次提交都消费旧基准。缺失、乱序或悬停过久只影响自动复制。
+    fn consume(&mut self, nonce: Option<u64>, revision: u64) -> Option<Activation> {
+        self.activation.take().filter(|a| {
+            Some(a.nonce) == nonce
+                && a.revision == revision
+                && a.at.elapsed() < std::time::Duration::from_secs(10)
+        })
+    }
+
     /// 同一会话内保存当前提交稿，浮窗重载后也能恢复，绝不把原始选区放进快照。
     fn begin(
         &mut self,
@@ -242,6 +264,7 @@ impl Session {
             error: None,
             generated: None,
             anchor,
+            activation: None,
         });
         true
     }
@@ -657,6 +680,7 @@ impl Baseline {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SelectionInput {
+    activation: Option<u64>,
     id: u64,
     mode: String,
     revision: u64,
@@ -666,7 +690,47 @@ pub(super) struct SelectionInput {
     retry: bool,
 }
 
-/// 首次仅取本地选区，后续仅取明确提交的编辑稿。基准采集和条件写入均离开 UI 线程。
+/// 浮窗原生输入层只响应本窗按钮按下。读取后再次确认尚未松开，迟到时不补取。
+#[tauri::command]
+pub(super) fn arm_selection(
+    window: WebviewWindow,
+    popup: State<'_, Popup>,
+    id: u64,
+    revision: u64,
+    kind: String,
+) -> Option<u64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    if popup.testing || window.label() != LABEL {
+        return None;
+    }
+    let hwnd = window.hwnd().ok()?.0 as isize;
+    let mut session = popup.lock().ok()?;
+    let permit = session.copy_permit();
+    let s = session.current(id).ok()?;
+    if s.hidden
+        || s.phase != Phase::Idle
+        || revision <= s.revision
+        || !watcher::activation_held(hwnd, &kind)
+    {
+        return None;
+    }
+    let sequence = permit.and_then(|_| crate::capture::clipboard_sequence());
+    if !watcher::activation_held(hwnd, &kind) {
+        return None;
+    }
+    let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+    s.activation = Some(Activation {
+        nonce,
+        revision,
+        sequence,
+        permit,
+        at: std::time::Instant::now(),
+    });
+    Some(nonce)
+}
+
+/// 首次仅取本地选区，后续仅取明确提交的编辑稿。生成 IPC 不重新读取剪贴板。
 #[tauri::command]
 pub(super) async fn optimize_selection(
     app: AppHandle,
@@ -676,6 +740,7 @@ pub(super) async fn optimize_selection(
     on_progress: tauri::ipc::Channel<crate::generation::Delta>,
 ) -> Result<PopupResult, String> {
     let SelectionInput {
+        activation,
         id,
         mode,
         revision,
@@ -683,16 +748,11 @@ pub(super) async fn optimize_selection(
         draft,
         retry,
     } = input;
-    // 接受点击时先记录序列号，随后即使工作进程排队也不能覆盖用户新复制的内容。
     let testing = popup.testing;
-    let sequence = if testing {
-        None
-    } else {
-        crate::capture::clipboard_sequence()
-    };
-    let (ticket, original, permit) = {
+    let (ticket, original, permit, sequence) = {
         let mut session = popup.lock()?;
         let selection = session.current(id)?;
+        let armed = selection.consume(activation, revision);
         let input = selection.begin(revision, &mode, version, draft)?;
         let ticket = match popup.requests.start(&state.store) {
             Ok((ticket, _)) => ticket,
@@ -701,7 +761,12 @@ pub(super) async fn optimize_selection(
                 return Err(error);
             }
         };
-        (ticket, input, session.copy_permit())
+        let permit = if testing {
+            session.copy_permit()
+        } else {
+            armed.as_ref().and_then(|a| a.permit)
+        };
+        (ticket, input, permit, armed.and_then(|a| a.sequence))
     };
     let outcome = async {
         let settings = state.store.settings()?;
@@ -878,6 +943,45 @@ mod tests {
             },
             copied: false,
             copy_warning: Some("剪贴板已变化".into()),
+        }
+    }
+
+    #[test]
+    fn delayed_activation_is_single_use_and_never_resampled() {
+        let mut session = Session {
+            enabled: true,
+            ..Default::default()
+        };
+        assert!(session.publish(0, POINT, "选区".into()));
+        let s = session.current(0).unwrap();
+        for revision in 1..=6 {
+            let a = Activation {
+                nonce: revision,
+                revision,
+                sequence: Some(41),
+                permit: Some(0),
+                at: std::time::Instant::now(),
+            };
+            s.activation = Some(a.clone());
+            // 模拟按键释放后生成命令滞留，剪贴板已从 41 更新为 42。
+            let current = Some(42);
+            let captured = s.clone().consume(Some(revision), revision).unwrap();
+            assert_eq!(
+                crate::clipboard::same_sequence(captured.sequence.unwrap(), current),
+                Ok(false)
+            );
+            assert_eq!(
+                s.consume(Some(revision), revision).unwrap().sequence,
+                Some(41)
+            );
+            assert!(s.consume(Some(revision), revision).is_none());
+            s.activation = Some(a.clone());
+            assert!(s.consume(Some(999), revision).is_none());
+            s.activation = Some(Activation {
+                at: a.at - std::time::Duration::from_secs(11),
+                ..a
+            });
+            assert!(s.consume(Some(revision), revision).is_none());
         }
     }
 

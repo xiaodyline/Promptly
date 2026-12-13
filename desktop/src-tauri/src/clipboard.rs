@@ -316,7 +316,7 @@ pub fn copy_popup<G>(
 }
 
 /// 无有效序列号时不允许把未知状态当成相等。
-fn same_sequence(expected: u32, current: Option<u32>) -> Result<bool, String> {
+pub(crate) fn same_sequence(expected: u32, current: Option<u32>) -> Result<bool, String> {
     match current {
         Some(value) if value != 0 && expected != 0 => Ok(value == expected),
         _ => Err("无法确认剪贴板状态，请手动复制".into()),
