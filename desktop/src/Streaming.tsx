@@ -15,8 +15,8 @@ const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
 /** 每轮独占缓冲和时钟。完整正文通过原命令交付，显示进度永远不决定是否可复制。 */
 export function playback(paint: (view: Display) => void, reduced: boolean) {
   let active = true, ended = false, next = 0, displayed = '', pending = '';
-  let tick: number | undefined;
-  let deadline = 0, steps = 0;
+  let frame: number | undefined;
+  let deadline = 0, steps = 0, fadeUntil = 0;
   const timers = new Set<number>();
   function later(fn: () => void, ms: number) {
     const id = window.setTimeout(() => {
@@ -29,6 +29,7 @@ export function playback(paint: (view: Display) => void, reduced: boolean) {
 
   function dispose() {
     active = false;
+    if (frame !== undefined) window.cancelAnimationFrame(frame);
     for (const timer of timers) window.clearTimeout(timer);
     timers.clear();
   }
@@ -44,8 +45,20 @@ export function playback(paint: (view: Display) => void, reduced: boolean) {
     }, ms);
   }
 
+  // 按实际绘制时机推进，避免页面繁忙时多个定时器在一次绘制前用完所有分段。
+  // 后台可能不再收到绘制回调，完成和取消始终走各自的独立路径。
+  function scheduleFrame() {
+    const due = performance.now() + 30;
+    function advance() {
+      if (!active) return;
+      if (performance.now() < due) frame = window.requestAnimationFrame(advance);
+      else draw();
+    }
+    frame = window.requestAnimationFrame(advance);
+  }
+
   function draw() {
-    tick = undefined;
+    frame = undefined;
     if (!pending) { if (ended) stop(); return; }
     if (ended && performance.now() >= deadline) { stop(); return; }
     // 只切分积压的后缀，按字素分段，避免切断 emoji。突发长文按比例追赶，末尾不逐字播放。
@@ -56,10 +69,12 @@ export function playback(paint: (view: Display) => void, reduced: boolean) {
     const part = reduced ? pending : units.slice(0, count).join('');
     pending = pending.slice(part.length);
     steps = pending ? steps - 1 : 0;
+    fadeUntil = !displayed && units.length <= 20 ? performance.now() + 120 : 0;
     displayed += part;
     if (ended && !pending && (reduced || displayed.length > part.length)) { stop(); return; }
     paint({ ...empty, text: displayed, finishing: ended });
-    if (!reduced) tick = later(draw, ended && !pending ? 120 : 32);
+    if (ended && !pending) later(stop, 120);
+    else if (!reduced) scheduleFrame();
   }
 
   function receive(delta: Delta) {
@@ -68,7 +83,7 @@ export function playback(paint: (view: Display) => void, reduced: boolean) {
     // 大量新文本抵达时重新分配展示量，避免恰逢上一批末帧时一口气贴出整段。
     if (delta.text.length > 20 && delta.text.length > pending.length) steps = 0;
     pending += delta.text;
-    if (tick === undefined) draw();
+    if (frame === undefined) draw();
   }
   return {
     channel: () => new Channel<Delta>(receive),
@@ -76,14 +91,23 @@ export function playback(paint: (view: Display) => void, reduced: boolean) {
     finish(text: string) {
       if (!active || ended) return;
       ended = true;
-      if (reduced || !text.startsWith(displayed) || displayed === text) { stop(); return; }
+      if (reduced || !text.startsWith(displayed)) { stop(); return; }
+      if (displayed === text) {
+        // 短句与终态同批抵达时保留正在进行的淡入，不重新播放或拦住完整稿的交互。
+        const remaining = fadeUntil - performance.now();
+        if (remaining <= 0) { stop(); return; }
+        if (frame !== undefined) window.cancelAnimationFrame(frame);
+        paint({ ...empty, text, finishing: true });
+        later(stop, remaining);
+        return;
+      }
       // 若末帧先于排队的 IPC 片段抵达，改用校验过的全文，仅补齐尚未展示的后缀。
       deadline = performance.now() + 150;
       pending = text.slice(displayed.length);
       if (steps < 2 && pending.length > 20) steps = 3;
       later(stop, 150);
       // 终态与首片可能落在同一事件循环。沿用已经排好的下一帧，避免一次渲染吞掉前两段。
-      if (tick !== undefined && displayed) paint({ ...empty, text: displayed, finishing: true });
+      if (frame !== undefined && displayed) paint({ ...empty, text: displayed, finishing: true });
       else draw();
     },
     skip() { if (ended) stop(); },

@@ -64,21 +64,28 @@ function mockDesktop({ kind }) {
     if (/开始优化|重新生成/.test(button.textContent)) mark('click');
     if (button.textContent.trim() === '取消') mark('cancelClick');
   }, true);
-  const observe = () => {
+  const observe = (painting = false) => {
     const b = window.bench, preview = document.querySelector('.stream-preview');
     if (document.querySelector('button.cancel')) mark('feedback');
-    if (preview && preview.textContent.trim()) { mark('firstPreview'); b.snapshots.push(preview.textContent); }
+    if (preview && preview.textContent.trim()) {
+      mark('firstPreview');
+      b.snapshots.push(preview.textContent);
+      if (painting && getComputedStyle(preview).opacity !== '0' && preview.getClientRects().length) mark('firstFrame');
+    }
     else if (b.marks.firstPreview && !b.marks.resolved && !b.canceled) b.previewDisappeared = true;
     const result = document.querySelector('textarea[aria-label="优化结果"]');
     if (result?.value === expected) {
       mark('committed');
-      if (!preview && getComputedStyle(result).opacity !== '0' && result.getClientRects().length) mark('finalVisible');
+      if (painting && !preview && getComputedStyle(result).opacity !== '0' && result.getClientRects().length) {
+        mark('firstFrame');
+        mark('finalVisible');
+      }
     }
     if (b.marks.cancelClick && document.body.textContent.includes('已取消')) mark('cancelFeedback');
   };
-  new MutationObserver(observe).observe(document, {subtree:true, childList:true, characterData:true, attributes:true});
-  // 动画结束不一定触发 DOM 变更，用逐帧采样补充最终稿可见时间。
-  const frame = () => { observe(); requestAnimationFrame(frame); }; requestAnimationFrame(frame);
+  new MutationObserver(() => observe()).observe(document, {subtree:true, childList:true, characterData:true, attributes:true});
+  // DOM 写入可能早于下一次实际绘制。两版均只在浏览器准备绘制时记录正文首帧和最终稿。
+  const frame = () => { observe(true); requestAnimationFrame(frame); }; requestAnimationFrame(frame);
 }
 
 /** 每次独立页面避免残留状态；只放行当前构建产物。 */
@@ -118,7 +125,7 @@ async function run(version, kind, cancel) {
       assert(b.marks.committed && b.marks.finalVisible && b.marks.copyIpc && b.marks.resolved, '缺少最终提交、可见结果或自动复制');
       assert(b.marks.copyIpc - b.marks.resolved < 300, '收尾阻塞自动复制');
       if (version === 'candidate') {
-        assert(b.marks.firstPreview && b.marks.firstPreview < b.marks.resolved, '未在完成前展示分片');
+        assert(b.marks.firstPreview && b.marks.firstFrame < b.marks.resolved, '未在完成前展示预览');
         assert(b.snapshots.every((text,i,all) => i === 0 || text.startsWith(all[i-1])), '预览发生回退或闪烁');
         assert(!b.previewDisappeared, '完成前预览消失');
       }
@@ -127,13 +134,13 @@ async function run(version, kind, cancel) {
   } finally { await page.close(); }
 }
 
-/** 基线没有流式首段，使用最终稿可见时间作为首次正文可见时间。 */
+/** 计时从点击开始。基线的首次正文绘制与最终稿是同一帧，取消时只计算取消反馈。 */
 function report(version, kind, rows, failures) {
   const metrics = ['feedback','first','committed','copyIpc','finalVisible','cancelFeedback'];
   const count = Object.values(failures).reduce((a,b)=>a+b,0);
   const output = {version,kind,n:rows.length+count,失败率:count/(rows.length+count),失败分类:failures};
   for (const key of metrics) {
-    const values=rows.map(m => key === 'cancelFeedback' ? m.cancelFeedback-m.cancelClick : (key === 'first' ? (m.firstPreview ?? m.finalVisible)-m.click : m[key]-m.click)).filter(Number.isFinite).sort((a,b)=>a-b);
+    const values=rows.map(m => key === 'cancelFeedback' ? m.cancelFeedback-m.cancelClick : m[key === 'first' ? 'firstFrame' : key]-m.click).filter(Number.isFinite).sort((a,b)=>a-b);
     if (values.length) output[key]={n:values.length,P50:Math.round(values[Math.ceil(values.length*.5)-1]),P95:Math.round(values[Math.ceil(values.length*.95)-1])};
   }
   console.log(JSON.stringify(output));

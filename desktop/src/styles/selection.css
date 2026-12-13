@@ -96,10 +96,12 @@
 .popup-result:empty { height: 75px; }
 .popup-result .stream-preview { font-size: 15px; line-height: 1.65; padding: 0 2px; min-height: 75px; max-height: 260px; }
 /* 旧稿仍保留在同一编辑节点里，断流和取消不会重建撤销栈。 */
-.popup-draft { transition: opacity 100ms ease; }
 .streaming .popup-draft { opacity: 0; pointer-events: none; overflow: hidden; }
 .streaming:not(.settling) .popup-draft { position: absolute; inset: 0; }
-.streaming.settling .popup-draft { transition: none; }
+/* 等待时只淡出旧稿。预览移除的同一帧直接显示已交付的编辑稿，避免二次淡入造成空白。 */
+@media (prefers-reduced-motion: no-preference) {
+  .streaming:not(.settling) .popup-draft { transition: opacity 100ms ease; }
+}
 .streaming.settling .stream-preview { position: absolute; inset: 0; min-height: 0; }
 .selection-card .toasts { flex-shrink: 0; }
 .selection-card .toasts { position:static; transform:none; max-width:100%; width:auto; margin-top:8px; max-height:140px; overflow:auto; pointer-events:auto; }

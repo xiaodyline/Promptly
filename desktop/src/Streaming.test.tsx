@@ -63,6 +63,40 @@ describe('正文流与等待反馈', () => {
     expect(frames[3]).toBe('');
   });
 
+  it('绘制停滞不吞掉分段，150ms 截止时即使没有绘制回调也能结束', () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(55);
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame');
+    try {
+      const seen: string[] = [];
+      const p = playback(view => seen.push(view.text), false);
+      const text = '突发正文'.repeat(100);
+      p.receive({ seq: 0, text });
+      p.finish(text);
+      vi.advanceTimersByTime(149);
+      expect(seen[0].length).toBeGreaterThan(0);
+      expect(seen[0].length).toBeLessThan(text.length);
+      expect(seen.every(s => s === seen[0])).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(seen[seen.length - 1]).toBe('');
+      expect(cancel).toHaveBeenCalledWith(55);
+    } finally {
+      raf.mockRestore();
+      cancel.mockRestore();
+    }
+  });
+
+  it('短句与终态同一批到达时只淡入一次，可随时直接编辑完整值', () => {
+    const paint = vi.fn();
+    const p = playback(paint, false);
+    p.receive({ seq: 0, text: '短句' });
+    p.finish('短句');
+    expect(paint.mock.lastCall?.[0]).toMatchObject({ text: '短句', finishing: true });
+    p.skip();
+    expect(paint.mock.lastCall?.[0].text).toBe('');
+    vi.runAllTimers();
+    expect(paint).toHaveBeenCalledTimes(3);
+  });
+
   it('减少动效时立即展示，丢弃重复、乱序和已取消的增量', () => {
     const paint = vi.fn();
     const p = playback(paint, true);

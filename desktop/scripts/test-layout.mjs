@@ -175,7 +175,16 @@ try {
     const frames=await page.evaluate(async()=>{
       const frames=[];
       await document.fonts.ready;
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      // 无头浏览器冷启动时，合成器可能连续停顿超过 150ms。先确认能持续采样，
+      // 再开始计时。绘制完全暂停时仍须按时交付的分支由独立时钟测试覆盖。
+      let last = performance.now(), stable = 0;
+      for (let i = 0; i < 90 && stable < 6; i++) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const now = performance.now();
+        stable = now - last <= 32 ? stable + 1 : 0;
+        last = now;
+      }
+      if (stable < 6) throw new Error('浏览器无法连续采样绘制帧');
       document.querySelector('.quick').click();
       for(let i=0;i<35;i++){
         await new Promise(resolve=>requestAnimationFrame(resolve));
@@ -186,13 +195,15 @@ try {
         frames.push({length:preview?.textContent.length??editor.value.length,
           blocked:!!document.querySelector('.popup-copy')?.disabled,
           elapsed:performance.now()-window.delivered, height:card.height, width:card.width,
-          selectable:preview && getComputedStyle(preview).userSelect!=='none'});
+          selectable:preview && getComputedStyle(preview).userSelect!=='none',
+          visible: Number(getComputedStyle(preview ?? editor.parentElement).opacity) > 0});
         if(!preview) break;
       }
       return frames;
     });
-    assert.ok(frames.length>=2 && frames[0].length<frames.at(-1).length, '长文必须有中间帧');
-    assert.ok(frames.every((f,i)=>!f.blocked && !f.selectable && f.height<=400 && f.width===400 && (!i||f.length>=frames[i-1].length)));
+    assert.ok(frames.length>=2 && frames[0].length<frames.at(-1).length, '长文必须有中间帧 '+JSON.stringify(frames));
+    assert.ok(frames.every((f,i)=>f.visible && !f.blocked && !f.selectable && f.height<=400 && f.width===400 && (!i||f.length>=frames[i-1].length)), JSON.stringify(frames));
+    assert.equal(frames.at(-1).length, '合成正文段落。'.length * 90);
     // 最后一帧在定时器截止后由浏览器调度，允许额外的绘制帧；逻辑上限由假时钟精确检查。
     assert.ok(frames.at(-1).elapsed<230, '收尾未及时结束 '+JSON.stringify(frames));
     assert.deepEqual(errors,[]);
