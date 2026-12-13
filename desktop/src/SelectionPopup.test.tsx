@@ -29,6 +29,28 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function click(name: string) { fireEvent.click(screen.getByRole('button', { name })); }
 
 describe('划词浮窗', () => {
+  it.each(['一个水平', '「等等……」', 'const copy = [...items];', '原文......'])(
+    '逐字符到达后复制和再提交只使用原样正文 %s', async text => {
+      render(<SelectionPopup />);
+      await screen.findByText('增强');
+      ipc.invoke.mockImplementationOnce(async (_, args) => {
+        Array.from(text).forEach((part, seq) => args.onProgress.onmessage({ seq, text: part }));
+        return { ...response, copied: false, optimized_text: text };
+      });
+      click('增强');
+      await screen.findByDisplayValue(text);
+      click('复制');
+      await screen.findByRole('button', { name: '已复制' });
+      expect(ipc.invoke).toHaveBeenCalledWith('copy_selection', { id: 1, version: 1, edit: 0, text });
+      click('简洁');
+      expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', {
+        onProgress: expect.anything(),
+        input: { id: 1, version: 1, revision: 3, mode: 'concise', draft: text },
+      });
+      await screen.findByDisplayValue(response.optimized_text);
+    },
+  );
+
   it('隐藏时不重现窗口，托盘找回已完成稿不重复生成或复制', async () => {
     const saved = { ...source, hidden: true, mode: 'enhance', phase: 'idle', revision: 4,
       generated: { ...response, mode: 'enhance', version:4, copied:false, copy_warning:'剪贴板已变化' } };

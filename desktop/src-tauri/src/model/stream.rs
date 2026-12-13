@@ -259,6 +259,32 @@ mod tests {
         assert!(events.next().is_none());
     }
 
+    /// 同时切开 UTF-8 字节和事件，核对预览与最终交付的原始标点。
+    #[test]
+    fn punctuation_roundtrip() {
+        for text in [
+            "一个水平",
+            "「等等……」",
+            "const copy = [...items];",
+            "原文......",
+        ] {
+            let body = json!({"optimized_text":text,"questions":["具体指什么？"]});
+            for provider in [Provider::OpenAI, Provider::DeepSeek] {
+                let stream = stream_for(provider, &body.to_string());
+                let mut decoder = Decoder::new(provider);
+                let mut shown = String::new();
+                let value = stream
+                    .as_bytes()
+                    .chunks(1)
+                    .find_map(|chunk| decoder.push(chunk, &mut |s| shown.push_str(s)).unwrap())
+                    .unwrap();
+                assert_eq!(shown, text);
+                assert_eq!(value.optimized_text, text);
+                assert_eq!(value.questions, ["具体指什么？"]);
+            }
+        }
+    }
+
     #[test]
     fn both_protocols_handle_byte_splits_and_combined_frames() {
         for p in [Provider::OpenAI, Provider::DeepSeek] {
