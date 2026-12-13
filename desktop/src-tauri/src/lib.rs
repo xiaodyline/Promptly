@@ -30,6 +30,10 @@ macro_rules! app_command_handler {
         restrict_commands(tauri::generate_handler![
             get_settings,
             save_settings,
+            set_history_enabled,
+            history_count,
+            protect_input,
+            test_connection,
             save_key,
             delete_key,
             begin_operation,
@@ -759,6 +763,13 @@ mod ipc_tests {
             local,
         )
         .unwrap();
+        invoke(
+            &window,
+            "set_history_enabled",
+            json!({"enabled":true}),
+            local,
+        )
+        .unwrap();
         let settings = invoke(
             &window,
             "save_settings",
@@ -1158,23 +1169,119 @@ fn save_shortcut(
     update_shortcut(&app, &state, &shortcut)
 }
 
-/// 保存模型和历史选项，快捷键的运行时注册由专用接口处理。
+/// 敏感控件先取得独占令牌才可输入。旧页面卸载不能解除新页面的保护。
+#[derive(Default)]
+struct InputProtection(AtomicU64);
+
+impl InputProtection {
+    fn switch(&self, release: Option<u64>) -> u64 {
+        static SERIAL: AtomicU64 = AtomicU64::new(1);
+        if let Some(token) = release {
+            let _ = self
+                .0
+                .compare_exchange(token, 0, Ordering::SeqCst, Ordering::SeqCst);
+            return 0;
+        }
+        let token = SERIAL.fetch_add(1, Ordering::SeqCst);
+        self.0.store(token, Ordering::SeqCst);
+        token
+    }
+    fn active(&self) -> bool {
+        self.0.load(Ordering::SeqCst) != 0
+    }
+
+    /// 保护生效时不执行输入检查闭包，避免读取选区或走剪贴板兜底。
+    fn accepts(&self, ready: impl FnOnce() -> bool) -> bool {
+        !self.active() && ready() && !self.active()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn sensitive_input_is_not_released_by_an_old_view() {
+    let guard = InputProtection::default();
+    let first = guard.switch(None);
+    let next = guard.switch(None);
+    guard.switch(Some(first));
+    assert!(guard.active());
+    let mut events = Vec::new();
+    for event in ["已注册快捷键", "外部划选", "密钥明文选区"] {
+        assert!(!guard.accepts(|| {
+            events.push(event);
+            true
+        }));
+    }
+    assert!(events.is_empty());
+    guard.switch(Some(next));
+    assert!(guard.accepts(|| {
+        events.push("恢复后新手势");
+        true
+    }));
+    assert_eq!(events, ["恢复后新手势"]);
+    assert!(!guard.active());
+}
+
+/// 主窗口控制敏感输入保护，阻止新采集但不取消已在生成的请求。
+#[tauri::command]
+fn protect_input(guard: State<'_, InputProtection>, release: Option<u64>) -> u64 {
+    guard.switch(release)
+}
+
+/// 仅更新历史保存许可，不改变模型或正在运行的优化任务。
+#[tauri::command]
+fn set_history_enabled(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    state.store.save_history_enabled(enabled)?;
+    Ok(enabled)
+}
+
+/// 隐私页面只请求总数，避免在设置页加载历史正文。
+#[tauri::command]
+fn history_count(state: State<'_, AppState>) -> Result<i64, String> {
+    state
+        .store
+        .0
+        .lock()
+        .map_err(|_| "历史记录暂时不可用")?
+        .query_row("SELECT count(*) FROM history", [], |r| r.get(0))
+        .map_err(|_| "无法统计历史".into())
+}
+
+/// 只用已保存配置和固定合成输入，不参与工作台、复制、历史或重试流程。
+#[tauri::command]
+async fn test_connection(
+    state: State<'_, AppState>,
+    provider: Provider,
+    model: String,
+) -> Result<(), String> {
+    let settings = state.store.settings()?;
+    if settings.provider != provider || settings.model != model {
+        return Err("配置已变化，请重新测试".into());
+    }
+    provider.validate(&model)?;
+    let key = state
+        .credential(provider)
+        .read()?
+        .ok_or("请先保存 API Key")?;
+    #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
+    if private_clipboard() {
+        return Err("隔离测试禁止联网".into());
+    }
+    model::probe(&key, &settings).await
+}
+
+/// 保存模型选项，快捷键与历史许可各自独立保存。
 #[tauri::command]
 fn save_settings(
     state: State<'_, AppState>,
     model: String,
     provider: Option<Provider>,
     effort: Option<Effort>,
-    history_enabled: bool,
 ) -> Result<Settings, String> {
     let provider = provider.unwrap_or_default();
     provider.validate(&model)?;
-    state.store.save_profile(
-        provider,
-        &model,
-        effort.unwrap_or_default(),
-        history_enabled,
-    )?;
+    state
+        .store
+        .save_profile(provider, &model, effort.unwrap_or_default())?;
     state.store.settings()
 }
 
@@ -1509,7 +1616,7 @@ pub fn run() {
     #[cfg(not(all(debug_assertions, feature = "private-desktop-test")))]
     let test_root: Option<std::path::PathBuf> = None;
     let testing = test_root.is_some();
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().manage(InputProtection::default());
     #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
     let builder = if testing {
         // 测试桌面校验通过后，才在本地页面加载完成时检查真实 IPC 权限。
@@ -1537,16 +1644,21 @@ pub fn run() {
                     if testing {
                         return;
                     }
-                    if event.state() != ShortcutState::Pressed {
+                    if event.state() != ShortcutState::Pressed
+                        || app.state::<InputProtection>().active()
+                    {
                         return;
                     }
                     // 即使系统注销失败，未持久化的快捷键也不得触发文本采集。
-                    let active = app
-                        .state::<AppState>()
-                        .store
-                        .settings()
-                        .ok()
-                        .is_some_and(|settings| shortcut_is_active(&settings.shortcut, shortcut));
+                    let active = app.state::<InputProtection>().accepts(|| {
+                        app.state::<AppState>()
+                            .store
+                            .settings()
+                            .ok()
+                            .is_some_and(|settings| {
+                                shortcut_is_active(&settings.shortcut, shortcut)
+                            })
+                    });
                     if !active {
                         return;
                     }
@@ -1563,12 +1675,13 @@ pub fn run() {
                     let _ = app.emit("promptly-capture-start", ticket);
                     std::thread::spawn(move || {
                         let value = capture::capture(hwnd, sequence, true, || {
-                            handle
-                                .state::<AppState>()
-                                .requests
-                                .capture_revision
-                                .load(Ordering::SeqCst)
-                                != revision
+                            handle.state::<InputProtection>().active()
+                                || handle
+                                    .state::<AppState>()
+                                    .requests
+                                    .capture_revision
+                                    .load(Ordering::SeqCst)
+                                    != revision
                         });
                         let state = handle.state::<AppState>();
                         if !state.requests.publish(revision, ticket, value) {
@@ -1706,6 +1819,10 @@ pub fn run() {
                     popup::dismiss(window.app_handle());
                     return;
                 }
+                window
+                    .state::<InputProtection>()
+                    .0
+                    .store(0, Ordering::SeqCst);
                 // 关闭仅隐藏窗口；同步取消请求以阻止迟到结果写入历史。
                 api.prevent_close();
                 let state = window.state::<AppState>();

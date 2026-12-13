@@ -216,6 +216,40 @@ async fn configured(
     configured_stream(key, settings, original, mode, |_| {}).await
 }
 
+/// 连接测试只发送固定文本，必须收到完整响应才算通过，正文直接丢弃。
+pub async fn probe(key: &str, settings: &crate::store::Settings) -> Result<(), String> {
+    let p = settings.provider;
+    probe_at(
+        client_for(p)?,
+        endpoint(p),
+        key,
+        settings,
+        Duration::from_secs(15),
+    )
+    .await
+}
+
+async fn probe_at(
+    client: &reqwest::Client,
+    url: &str,
+    key: &str,
+    settings: &crate::store::Settings,
+    limit: Duration,
+) -> Result<(), String> {
+    let p = settings.provider;
+    let body = payload(
+        p,
+        settings.profiles[&p].effort,
+        &settings.model,
+        "请确认连接测试。",
+        "concise",
+    )?;
+    tokio::time::timeout(limit, send(client, url, key, p, body, |_| {}))
+        .await
+        .map_err(|_| "连接测试超时")??;
+    Ok(())
+}
+
 /// 生产与在线验收共用传输层。进度仅携带已解码的正文片段。
 pub async fn configured_stream(
     key: &str,
@@ -375,6 +409,10 @@ mod tests {
     }
 
     fn reply_fixture(reader: &mut BufReader<TcpStream>, calls: usize, close: bool) {
+        check_fixture(reader, calls, close, "相同原文");
+    }
+
+    fn check_fixture(reader: &mut BufReader<TcpStream>, calls: usize, close: bool, input: &str) {
         let mut headers = String::new();
         while !headers.ends_with("\r\n\r\n") {
             assert!(reader.read_line(&mut headers).unwrap() > 0);
@@ -392,7 +430,7 @@ mod tests {
         let value: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(
             value["input"][1]["content"],
-            r#"{"original_request":"相同原文"}"#
+            json!({"original_request":input}).to_string()
         );
         let text = json!({"optimized_text":format!("结果{calls}"),"questions":[]}).to_string();
         let event = json!({"type":"response.completed","response":{"status":"completed",
@@ -428,6 +466,51 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result.optimized_text, format!("结果{n}"));
+    }
+
+    /// 测试连接只允许一条固定请求，服务错误不得回显响应体。
+    #[tokio::test]
+    async fn probe_fixed_input_success_auth_and_deadline() {
+        let store = crate::store::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let settings = store.settings().unwrap();
+        for status in [200, 401, 408] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/responses", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let mut socket = accept_fixture(&listener);
+                if status == 200 {
+                    check_fixture(&mut socket, 1, true, "请确认连接测试。");
+                } else {
+                    let mut line = String::new();
+                    socket.read_line(&mut line).unwrap();
+                    if status == 408 {
+                        std::thread::sleep(Duration::from_millis(350));
+                    } else {
+                        socket.get_mut().write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 9\r\nConnection: close\r\n\r\nfixture-1").unwrap();
+                    }
+                }
+                listener.set_nonblocking(true).unwrap();
+                assert!(listener.accept().is_err());
+            });
+            let result = probe_at(
+                &fixture_client(),
+                &url,
+                "fixture-1",
+                &settings,
+                Duration::from_millis(if status == 408 { 200 } else { 3000 }),
+            )
+            .await;
+            server.join().unwrap();
+            match status {
+                200 => result.unwrap(),
+                401 => {
+                    let err = result.unwrap_err();
+                    assert!(err.contains("API Key") && !err.contains("fixture-1"));
+                }
+                _ => assert!(result.unwrap_err().contains("超时")),
+            }
+            assert!(store.list_history().unwrap().is_empty());
+        }
     }
 
     #[tokio::test]

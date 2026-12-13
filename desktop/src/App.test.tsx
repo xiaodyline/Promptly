@@ -28,6 +28,8 @@ beforeEach(() => {
   calls.invoke.mockReset();
   calls.listen.mockReset().mockResolvedValue(() => {});
   calls.invoke.mockImplementation((command: string) => {
+    if (command === 'protect_input') return Promise.resolve(1);
+    if (command === 'set_history_enabled' || command === 'set_popup_enabled') return Promise.resolve(true);
     if (command === 'get_settings') return Promise.resolve(initial);
     if (command === 'register_editor') return Promise.resolve(1);
     if (command === 'note_editor_edit') return Promise.resolve();
@@ -70,6 +72,86 @@ it('工作台断流只撤销预览，点击重试仍使用原输入和实际模�
 });
 
 describe('设置和凭据状态', () => {
+  it('新密钥需原生确认才允许输入，切换分类清除并解除保护', async () => {
+    render(<App/>);
+    fireEvent.click(await screen.findByText('test-model'));
+    const key = screen.getByLabelText('API Key') as HTMLInputElement;
+    expect(key.readOnly).toBe(true);
+    fireEvent.focus(key);
+    await waitFor(()=>expect(key.readOnly).toBe(false));
+    fireEvent.change(key,{target:{value:'synthetic-placeholder'}});
+    fireEvent.click(screen.getByText('显示'));
+    expect(key.type).toBe('text');
+    fireEvent.click(screen.getByRole('button',{name:'关于'}));
+    await waitFor(()=>expect(calls.invoke).toHaveBeenCalledWith('protect_input',{release:1}));
+    fireEvent.click(screen.getByRole('button',{name:'模型与服务'}));
+    const restored=screen.getByLabelText('API Key') as HTMLInputElement;
+    expect(restored.type).toBe('password');
+    expect(restored.value).toBe('');
+    expect(calls.invoke.mock.calls.some(([cmd])=>['begin_operation','optimize','copy_result','save_key'].includes(cmd))).toBe(false);
+  });
+
+  it('后台历史刷新后预览、打开并切换隐私设置保留编辑区', async () => {
+    let refresh!: (event:{payload:string})=>void;
+    calls.listen.mockImplementation(async (event,cb)=>{ if(event==='promptly-popup-action')refresh=cb; return ()=>{}; });
+    let items:unknown[]=[];
+    const fallback=calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((cmd,args)=>cmd==='list_history'
+      ? Promise.resolve({items,matched:items.length,total:items.length,next_before:null}):fallback(cmd,args));
+    render(<App/>);
+    fireEvent.click(screen.getByText('历史记录'));
+    await screen.findByText('暂无历史记录');
+    items=[{id:9,original:'原文',result:'保留……',mode:'enhance',model:'demo',created_at:'2026-12-13 00:00:00',questions:['问题']}];
+    act(()=>refresh({payload:'history'}));
+    fireEvent.click(await screen.findByText('在工作台打开'));
+    await screen.findByDisplayValue('保留……');
+    fireEvent.click(screen.getByText('历史保存已关闭'));
+    fireEvent.click(screen.getByRole('switch'));
+    await screen.findByText('已开启');
+    fireEvent.click(screen.getByText('工作台'));
+    expect(screen.getByDisplayValue('保留……')).toBeTruthy();
+    expect(calls.invoke.mock.calls.some(([cmd])=>['auto_copy','optimize'].includes(cmd))).toBe(false);
+  });
+
+  it('测试仅提交已保存的目标，配置变化后丢弃迟到反馈', async () => {
+    const pending=deferred<void>();
+    const fallback=calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((cmd,args)=>cmd==='test_connection'?pending.promise:fallback(cmd,args));
+    render(<App/>);
+    fireEvent.click(await screen.findByText('test-model'));
+    fireEvent.click(screen.getByText('测试连接'));
+    expect(calls.invoke).toHaveBeenCalledWith('test_connection',{provider:'OpenAI',model:'test-model'});
+    fireEvent.change(screen.getByLabelText('模型'),{target:{value:'gpt-6-luna'}});
+    await act(async()=>pending.resolve());
+    expect(screen.queryByText('连接成功')).toBeNull();
+    expect(calls.invoke.mock.calls.some(([c])=>['auto_copy','optimize','copy_result','list_history'].includes(c))).toBe(false);
+  });
+
+  it('录制时拒绝保留键，Esc 取消不采集也不保存', async () => {
+    render(<App/>);
+    fireEvent.click(await screen.findByText('全局快捷键'));
+    const button = screen.getByLabelText('快捷键');
+    fireEvent.click(button);
+    await screen.findByText('请按组合键，Esc 取消');
+    fireEvent.keyDown(button,{ctrlKey:true,code:'KeyC',key:'c'});
+    expect(screen.getByText('该组合保留给编辑操作')).toBeTruthy();
+    fireEvent.keyDown(button,{key:'Escape'});
+    await waitFor(()=>expect(calls.invoke).toHaveBeenCalledWith('protect_input',{release:1}));
+    expect(calls.invoke.mock.calls.some(([cmd])=>['begin_operation','optimize','save_shortcut'].includes(cmd))).toBe(false);
+  });
+
+  it('浮窗子项按开关展开，自动复制设置失败维持旧值', async () => {
+    render(<App/>);
+    fireEvent.click(await screen.findByText('划词浮窗已关闭'));
+    expect(screen.queryByRole('slider')).toBeNull();
+    fireEvent.click(screen.getByRole('switch'));
+    const auto = await screen.findByRole('switch',{name:'生成后自动复制'});
+    fireEvent.click(auto);
+    await screen.findByText(/未模拟的命令: set_popup_auto_copy/);
+    expect(auto.getAttribute('aria-checked')).toBe('true');
+    expect(calls.invoke.mock.calls.some(([cmd])=>cmd==='optimize_selection')).toBe(false);
+  });
+
   it('联动下拉、密钥隔离与帮助键盘关闭', async () => {
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'test-model' }));
@@ -98,7 +180,7 @@ describe('设置和凭据状态', () => {
     fireEvent.change(screen.getByLabelText('思考等级'),{target:{value:'high'}});
     fireEvent.click(screen.getByRole('button',{name:'保存设置'}));
     await screen.findByRole('button',{name:'配置 API Key'});
-    expect(calls.invoke).toHaveBeenCalledWith('save_settings',{provider:'DeepSeek',model:'deepseek-v4-pro',effort:'high',historyEnabled:false});
+    expect(calls.invoke).toHaveBeenCalledWith('save_settings',{provider:'DeepSeek',model:'deepseek-v4-pro',effort:'high'});
     fireEvent.change(screen.getByLabelText('提供商'),{target:{value:'OpenAI'}});
     expect(screen.getByDisplayValue('test-model')).toBeTruthy();
     expect(screen.getByPlaceholderText('••••••••••••')).toBeTruthy();
@@ -108,7 +190,9 @@ describe('设置和凭据状态', () => {
   it('快速调节不透明度后保存失败恢复生效值', async () => {
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'test-model' }));
-    const slider = screen.getByRole('slider') as HTMLInputElement;
+    fireEvent.click(screen.getByRole('button',{name:'划词浮窗'}));
+    fireEvent.click(screen.getByRole('switch',{name:'划词后自动显示浮窗'}));
+    const slider = await screen.findByRole('slider') as HTMLInputElement;
     expect(slider.value).toBe('95');
     for (const value of ['80','100']) fireEvent.change(slider, { target:{value} });
     fireEvent.pointerUp(slider);
@@ -124,9 +208,11 @@ describe('设置和凭据状态', () => {
     });
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: '划词浮窗已关闭' }));
-    const toggle = screen.getByRole('switch', { name: '划词后自动显示浮窗' });
+    fireEvent.click(screen.getByRole('button',{name:'模型与服务'}));
     await screen.findByDisplayValue('test-model');
     fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'gpt-6-luna' } });
+    fireEvent.click(screen.getByRole('button',{name:'划词浮窗'}));
+    const toggle = screen.getByRole('switch', { name: '划词后自动显示浮窗' });
     fireEvent.click(toggle);
     await screen.findByText('暂时无法保存');
     expect(toggle.getAttribute('aria-checked')).toBe('false');
@@ -137,6 +223,7 @@ describe('设置和凭据状态', () => {
     expect(calls.invoke.mock.calls.some(([cmd]) => cmd === 'save_settings')).toBe(false);
     await act(async () => save.resolve(true));
     expect(toggle.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByRole('button',{name:'模型与服务'}));
     expect(screen.getByDisplayValue('gpt-6-luna')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '工作台' }));
     expect(screen.getByText('划词浮窗已开启')).toBeTruthy();
@@ -166,11 +253,13 @@ describe('设置和凭据状态', () => {
     fireEvent.click(button);
     expect(calls.invoke.mock.calls.filter(([name]) => name === 'save_settings')).toHaveLength(1);
     fireEvent.change(model, { target: { value: 'test-model' } });
-    fireEvent.click(screen.getByRole('checkbox', { name: '保存本地历史记录' }));
+    fireEvent.click(screen.getByRole('button',{name:'历史与隐私'}));
+    fireEvent.click(screen.getByRole('switch', { name: '保存本地历史记录' }));
     await act(async () => save.resolve({ ...initial.settings, model: '' }));
     expect(screen.getByText('配置模型')).toBeTruthy();
     expect(model.value).toBe('test-model');
-    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByRole('button',{name:'模型与服务'}));
     expect(screen.getByText(/设置有未保存的更改/)).toBeTruthy();
   });
 
@@ -206,6 +295,7 @@ describe('设置和凭据状态', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存 Key' }));
     await screen.findByText(/已安全保存/);
 
+    fireEvent.click(screen.getByLabelText('密钥操作'));
     const remove = screen.getByRole('button', { name: '删除 Key' });
     expect(remove.hasAttribute('disabled')).toBe(false);
     fireEvent.click(remove);
@@ -250,7 +340,10 @@ describe('设置和凭据状态', () => {
     render(<App />);
     await screen.findByText(/快捷键不可用/);
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.change(screen.getByLabelText('快捷键'), { target: { value: 'Ctrl+Alt+F12' } });
+    fireEvent.click(screen.getByRole('button',{name:'快捷键'}));
+    fireEvent.click(screen.getByLabelText('快捷键'));
+    await screen.findByText('请按组合键，Esc 取消');
+    fireEvent.keyDown(screen.getByLabelText('快捷键'),{key:'F12',code:'F12',ctrlKey:true,altKey:true});
     fireEvent.click(screen.getByRole('button', { name: '保存快捷键' }));
     await screen.findByText(/快捷键已更新/);
     fireEvent.click(screen.getByRole('button', { name: '工作台' }));
@@ -599,7 +692,9 @@ describe('优化工作区', () => {
     const next = deferred<ReturnType<typeof result>>();
     let generated = 0;
     calls.invoke.mockImplementation((command: string) => {
-      if (command === 'get_settings') return Promise.resolve(initial);
+      if (command === 'protect_input') return Promise.resolve(1);
+    if (command === 'set_history_enabled' || command === 'set_popup_enabled') return Promise.resolve(true);
+    if (command === 'get_settings') return Promise.resolve(initial);
       if (command === 'take_capture') return Promise.resolve(null);
       if (command === 'begin_operation') return Promise.resolve({ ticket: ++generated, clipboard_marker: null });
       if (command === 'optimize') return generated === 1 ? Promise.resolve(result('第一版')) : next.promise;
@@ -849,7 +944,9 @@ describe('优化工作区', () => {
     calls.listen.mockImplementation((event: string, handler: () => Promise<void>) => { if (event === 'promptly-capture') receive = handler; return Promise.resolve(() => {}); });
     let captured = false;
     calls.invoke.mockImplementation((command: string) => {
-      if (command === 'get_settings') return Promise.resolve(initial);
+      if (command === 'protect_input') return Promise.resolve(1);
+    if (command === 'set_history_enabled' || command === 'set_popup_enabled') return Promise.resolve(true);
+    if (command === 'get_settings') return Promise.resolve(initial);
       if (command === 'take_capture') {
         if (!captured) { captured = true; return Promise.resolve(null); }
         return Promise.resolve({ text: '已复制的文本', source: '剪贴板', clipboard_marker: marker, ticket: 5 });
@@ -1333,7 +1430,9 @@ describe('优化工作区', () => {
   it('只有自动复制成功才显示已复制，编辑后清除状态', async () => {
     const marker = { sequence: 5, owner: '1a', formats: [13], digest: 'example-hash' };
     calls.invoke.mockImplementation((command: string) => {
-      if (command === 'get_settings') return Promise.resolve(initial);
+      if (command === 'protect_input') return Promise.resolve(1);
+    if (command === 'set_history_enabled' || command === 'set_popup_enabled') return Promise.resolve(true);
+    if (command === 'get_settings') return Promise.resolve(initial);
       if (command === 'take_capture') return Promise.resolve(null);
       if (command === 'begin_operation') return Promise.resolve({ ticket: 1, clipboard_marker: marker });
       if (command === 'optimize') return Promise.resolve({ ...result('生成正文'), questions: ['需要确认的内容'] });

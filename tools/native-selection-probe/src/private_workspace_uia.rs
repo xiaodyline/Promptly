@@ -222,7 +222,7 @@ unsafe fn verify_popup(
             .ok_or_else(|| error("未找到合成划词入口"))?;
         toggle(automation, main, "划词后自动显示浮窗")?;
         wait_for("未保存划词开关", || {
-            find(automation, main, "划词浮窗已开启")
+            find(automation, main, "生成后自动复制")
         })?;
         trigger.Invoke()?;
         let hwnd = wait_for("划词浮窗未显示", || {
@@ -238,7 +238,7 @@ unsafe fn verify_popup(
         })?;
         let popup = automation.ElementFromHandle(hwnd)?;
         wait_for("未看到浮窗操作栏", || {
-            find_button(automation, &popup, "润色")
+            find_button(automation, &popup, "增强")
         })?;
         if find(automation, &popup, "浮窗专用的合成选区。")?.is_some()
             || find_editor(automation, &popup, "优化结果")?.is_some()
@@ -247,8 +247,8 @@ unsafe fn verify_popup(
         }
         let mut initial = RECT::default();
         GetWindowRect(hwnd, &mut initial)?;
-        find_button(automation, &popup, "润色")?
-            .ok_or_else(|| error("浮窗缺少润色按钮"))?
+        find_button(automation, &popup, "增强")?
+            .ok_or_else(|| error("浮窗缺少增强按钮"))?
             .Invoke()?;
         let editor = wait_for("浮窗未收到模拟结果", || {
             find_editor(automation, &popup, "优化结果")
@@ -264,14 +264,14 @@ unsafe fn verify_popup(
             Ok((expanded.bottom - expanded.top > initial.bottom - initial.top).then_some(()))
         })?;
         wait_for("未收到自动复制反馈", || {
-            find(automation, &popup, "润色完成，已复制到剪贴板")
+            find(automation, &popup, "已复制")
         })?;
         editor.SetValue(&BSTR::from("仅在浮窗中修改的正文"))?;
         find_button(automation, &popup, "复制")?
             .ok_or_else(|| error("浮窗缺少复制按钮"))?
             .Invoke()?;
         wait_for("未看到浮窗的手动复制反馈", || {
-            find(automation, &popup, "已复制到剪贴板")
+            find(automation, &popup, "已复制")
         })?;
         if editor.CurrentValue()? != "仅在浮窗中修改的正文" {
             return Err(error("复制后浮窗编辑丢失"));
@@ -303,21 +303,23 @@ unsafe fn verify_popup(
         // 关闭开关必须连同已固定的浮窗一起收起。再次开启后应能复用该窗口，且固定状态已清除。
         toggle(automation, main, "划词后自动显示浮窗")?;
         wait_for("关闭划词开关未保存", || {
-            find(automation, main, "划词浮窗已关闭")
+            Ok(find(automation, main, "生成后自动复制")?
+                .is_none()
+                .then_some(()))
         })?;
         wait_for("关闭开关后固定窗口仍可见", || {
             Ok((!IsWindowVisible(hwnd).as_bool()).then_some(()))
         })?;
         toggle(automation, main, "划词后自动显示浮窗")?;
         wait_for("未重新开启划词浮窗", || {
-            find(automation, main, "划词浮窗已开启")
+            find(automation, main, "生成后自动复制")
         })?;
         trigger.Invoke()?;
         wait_for("再次开启后未出现操作栏", || {
             if !IsWindowVisible(hwnd).as_bool() {
                 return Ok(None);
             }
-            find(automation, &popup, "润色")
+            find(automation, &popup, "增强")
         })?;
         find_button(automation, &popup, "关闭浮窗")?
             .ok_or_else(|| error("浮窗未恢复关闭按钮"))?
@@ -457,9 +459,18 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
             }
             println!("真实 WebView 模型设置与 IPC 保存通过");
             // 父进程持有 F22；先验证冲突提示，再验证真实 IPC 更换为 F23。
-            let shortcut = find_editor(&automation, &root, "快捷键")?
-                .ok_or_else(|| error("未找到快捷键输入框"))?;
-            shortcut.SetValue(&BSTR::from("Ctrl+Alt+Shift+F22"))?;
+            find_button(&automation, &root, "快捷键")?
+                .ok_or_else(|| error("未找到快捷键分类"))?
+                .Invoke()?;
+            wait_for("未找到录制入口", || {
+                find(&automation, &root, "保存快捷键")
+            })?;
+            find_button(&automation, &root, "隔离录制F22")?
+                .unwrap()
+                .Invoke()?;
+            wait_for("录制冲突键失败", || {
+                find_button(&automation, &root, "保存快捷键")
+            })?;
             find_button(&automation, &root, "保存快捷键")?
                 .ok_or_else(|| error("未找到快捷键保存按钮"))?
                 .Invoke()?;
@@ -488,7 +499,12 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
                 }
                 Err(error) => return Err(error),
             }
-            shortcut.SetValue(&BSTR::from("Ctrl+Alt+Shift+F23"))?;
+            find_button(&automation, &root, "隔离录制F23")?
+                .unwrap()
+                .Invoke()?;
+            wait_for("录制新键失败", || {
+                find(&automation, &root, "快捷键未保存")
+            })?;
             find_button(&automation, &root, "保存快捷键")?
                 .ok_or_else(|| error("未找到快捷键保存按钮"))?
                 .Invoke()?;
@@ -503,36 +519,16 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
                 std::thread::sleep(Duration::from_millis(100));
             }
             println!("真实界面快捷键冲突提示与更换成功");
-            // 普通反馈自动消失，第二次保存前等待旧提示到期。
-            if find_button(&automation, &root, "关闭提示")?.is_some() {
-                return Err(error("提示仍要求手动关闭"));
-            }
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while find(&automation, &root, "快捷键已更新")?.is_some() {
-                if Instant::now() >= deadline {
-                    return Err(error("旧快捷键提示未关闭"));
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            shortcut.SetValue(&BSTR::from("Alt+Ctrl+Shift+F23"))?;
-            find_button(&automation, &root, "保存快捷键")?
-                .ok_or_else(|| error("未找到快捷键保存按钮"))?
+            find_button(&automation, &root, "模型与服务")?
+                .unwrap()
                 .Invoke()?;
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                if find(&automation, &root, "快捷键已更新")?.is_some() {
-                    break;
-                }
-                if Instant::now() >= deadline {
-                    return Err(error("等价快捷键未能保存"));
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            println!("真实界面更改等价快捷键的书写顺序成功");
-            // 固定合成值只在测试实现的内存中生效，不读取或保存用户真实密钥。
-            let key_input = find_editor(&automation, &root, "API Key")?
-                .ok_or_else(|| error("未找到测试 Key 输入框"))?;
-            key_input.SetValue(&BSTR::from("promptly-synthetic-key"))?;
+            wait_for("未找到密钥输入框", || {
+                find_editor(&automation, &root, "API Key")
+            })?;
+            find_button(&automation, &root, "隔离聚焦密钥")?
+                .unwrap()
+                .Invoke()?;
+            println!("已请求隔离页面在保护就绪后填入合成密钥");
             let deadline = Instant::now() + Duration::from_secs(5);
             let save_key = loop {
                 if let Some(button) = find_button(&automation, &root, "保存 Key")? {
@@ -555,6 +551,12 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
                 std::thread::sleep(Duration::from_millis(100));
             }
             println!("合成 Key 已由测试实现接收");
+            find_button(&automation, &root, "划词浮窗")?
+                .unwrap()
+                .Invoke()?;
+            wait_for("未显示划词设置", || {
+                find(&automation, &root, "划词后自动显示浮窗")
+            })?;
             verify_popup(&automation, &root, pid)?;
             find_button(&automation, &root, "工作台")?
                 .ok_or_else(|| error("未找到工作台入口"))?
@@ -658,7 +660,7 @@ unsafe fn verify(hwnd: HWND, pid: u32, desktop: &str) -> windows::core::Result<(
             copy.Invoke()?;
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                if find(&automation, &root, "已复制优化正文")?.is_some() {
+                if find(&automation, &root, "已复制")?.is_some() {
                     break;
                 }
                 if Instant::now() >= deadline {

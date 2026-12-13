@@ -280,6 +280,66 @@ mod tests {
         assert!(notice(session.current(0).unwrap()).is_none());
     }
 
+    /// 真实会话状态、历史写入和托盘动作共用一份交付，找回不能再次提交。
+    #[test]
+    fn hidden_generation_restore_then_preview_under_changed_settings() {
+        let store = crate::Store::open(std::path::Path::new(":memory:")).unwrap();
+        store.save_history_enabled(true).unwrap();
+        let mut session = Session {
+            enabled: true,
+            ..Default::default()
+        };
+        assert!(session.publish(0, POINT, "原文".into()));
+        let original = session
+            .current(0)
+            .unwrap()
+            .begin(1, "enhance", None, None)
+            .unwrap();
+        let permit = store.history_permit().unwrap();
+        session.blur(0).unwrap();
+        let result = crate::PendingGeneration {
+            permit,
+            original,
+            mode: "enhance".into(),
+            model: "demo".into(),
+            result: crate::model::Optimized {
+                optimized_text: "保留……".into(),
+                questions: vec!["问题".into()],
+            },
+        }
+        .commit(&store);
+        let s = session.current(0).unwrap();
+        s.settle(
+            1,
+            &Ok(crate::popup::PopupResult {
+                result,
+                copied: false,
+                copy_warning: Some("剪贴板已变化，请手动复制".into()),
+            }),
+        )
+        .unwrap();
+        assert_eq!(notice(s).unwrap().reason, Some("changed"));
+        assert_eq!(apply(&mut session, "popup-view-0-1"), Change::Restore);
+        assert_eq!(apply(&mut session, "popup-view-0-1"), Change::Ignore);
+        store.save_history_enabled(false).unwrap();
+        let records = store
+            .filtered_history("保留", None, Some("enhance"))
+            .unwrap();
+        assert_eq!(records.total, 1);
+        assert_eq!(records.items[0].questions, ["问题"]);
+        assert_eq!(
+            records.items[0].result,
+            session
+                .current(0)
+                .unwrap()
+                .generated_at(1)
+                .unwrap()
+                .delivery
+                .result
+                .optimized_text
+        );
+    }
+
     #[test]
     fn tray_restores_current_task_once_and_rejects_stale_actions() {
         let mut session = Session {

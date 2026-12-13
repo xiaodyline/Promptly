@@ -101,9 +101,10 @@ fn schedule(app: AppHandle, id: u64, anchor: Anchor) {
     tauri::async_runtime::spawn_blocking(move || {
         let popup = app.state::<Popup>();
         let canceled = || {
-            !popup
-                .lock()
-                .is_ok_and(|session| session.enabled && session.probe == id)
+            app.state::<crate::InputProtection>().active()
+                || !popup
+                    .lock()
+                    .is_ok_and(|session| session.enabled && session.probe == id)
         };
         if let Some(text) = capture::popup_selection(anchor.hwnd, (anchor.x, anchor.y), canceled) {
             publish(&app, id, anchor, text);
@@ -174,6 +175,13 @@ pub(super) async fn observe(app: AppHandle, watcher: u64) {
         };
         let down = pressed(primary);
         let other_down = pressed(other) || pressed(VK_MBUTTON);
+        // 敏感操作期间丢弃手势边界，退出后不能补发此前的按下。
+        if app.state::<crate::InputProtection>().active() {
+            was_down = down;
+            was_other = other_down;
+            gesture = Gesture::default();
+            continue;
+        }
         let started = down && !was_down;
         let released = !down && was_down;
         let outside_button = other_down && !was_other;
@@ -236,7 +244,12 @@ pub(super) async fn observe(app: AppHandle, watcher: u64) {
             if let Ok(mut session) = popup.lock() {
                 session.interrupt_probe();
             }
-            gesture.down = point.filter(|target| started && external(target));
+            gesture.down = point.filter(|target| {
+                started
+                    && app
+                        .state::<crate::InputProtection>()
+                        .accepts(|| external(target))
+            });
             if gesture.down.is_none() {
                 gesture.click = None;
             }

@@ -2,10 +2,10 @@ import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useRef, useState } from 'react';
 import { message, type Feedback, type PublicSettings, type Settings, type Provider, type Effort } from './domain';
 
-type Write = 'settings' | 'shortcut' | 'popup' | 'saveKey' | 'deleteKey';
-const empty: Settings = { provider: 'OpenAI', opacity: 95, profiles: {
+type Write = 'settings' | 'shortcut' | 'popup' | 'saveKey' | 'deleteKey' | 'autoCopy';
+const empty: Settings = { provider: 'OpenAI', opacity: 100, profiles: {
   OpenAI: { model: '', effort: 'medium' }, DeepSeek: { model: '', effort: 'medium' },
-}, model: '', shortcut: '', history_enabled: false, popup_enabled: false };
+}, model: '', shortcut: '', history_enabled: false, popup_enabled: false, popup_auto_copy: true };
 
 /** 分开管理落盘配置和本次草稿。工作台仅使用已确认的值，未保存的 Key 不进入普通配置。 */
 export function useSettings() {
@@ -54,8 +54,8 @@ export function useSettings() {
   const valid = models.includes(draft.model);
   function chooseProvider(next: Provider) {
     setKeyInput('');
-    setEdits(({ history_enabled, shortcut }) => ({
-      ...(history_enabled !== undefined && { history_enabled }), ...(shortcut !== undefined && { shortcut }), provider: next,
+    setEdits(({ shortcut }) => ({
+      ...(shortcut !== undefined && { shortcut }), provider: next,
     }));
   }
 
@@ -77,7 +77,7 @@ export function useSettings() {
       }
     });
   }
-  const dirty = !!saved && (provider !== saved.provider || draft.effort !== profile.effort || draft.model !== saved.model || draft.history_enabled !== saved.history_enabled);
+  const dirty = !!saved && (provider !== saved.provider || draft.effort !== profile.effort || draft.model !== saved.model);
   const shortcutDirty = !!saved && draft.shortcut !== saved.shortcut;
 
   function edit(patch: Partial<Settings> & { effort?: Effort }) {
@@ -93,7 +93,7 @@ export function useSettings() {
     setFeedback(null);
     try {
       await operation();
-      setFeedback({ text: success, tone: 'success' });
+      setFeedback(success ? { text: success, tone: 'success' } : null);
     } catch (error) {
       setFeedback({ text: message(error), tone: 'error' });
     } finally {
@@ -106,14 +106,13 @@ export function useSettings() {
     if (!saved || !valid) return;
     return write('settings', async () => {
       const value = await invoke<Settings>('save_settings', {
-        provider, effort: draft.effort, model: draft.model, historyEnabled: draft.history_enabled,
+        provider, effort: draft.effort, model: draft.model,
       });
-      setSaved((current) => current && { ...current, provider: value.provider, profiles: value.profiles, model: value.model, history_enabled: value.history_enabled });
+      setSaved((current) => current && { ...current, provider: value.provider, profiles: value.profiles, model: value.model });
       setEdits((latest) => {
         const remaining = { ...latest };
         if (latest.effort === draft.effort) delete remaining.effort;
         if (latest.model === draft.model) delete remaining.model;
-        if (latest.history_enabled === draft.history_enabled) delete remaining.history_enabled;
         return remaining;
       });
     }, '设置已保存。');
@@ -126,7 +125,29 @@ export function useSettings() {
       const value = await invoke<boolean>('set_popup_enabled', { enabled });
       setSaved((current) => current && { ...current, popup_enabled: value });
       setPopupError(null);
-    }, enabled ? '划词浮窗已开启。' : '划词浮窗已关闭。');
+    }, '');
+  }
+
+  // 独立开关不借用模型草稿，模型响应到达也不会覆盖历史许可。
+  const [savingHistory, setSavingHistory] = useState(false);
+  const historyLock = useRef(false);
+  async function setHistory(enabled:boolean) {
+    if (!saved || historyLock.current) return;
+    historyLock.current = true;
+    setSavingHistory(true);
+    try {
+      const value = await invoke<boolean>('set_history_enabled', {enabled});
+      setSaved(old => old && {...old, history_enabled:value});
+    } catch (e) { setFeedback({text:message(e),tone:'error'}); }
+    finally { historyLock.current = false; setSavingHistory(false); }
+  }
+
+  function setAutoCopy(enabled:boolean) {
+    if (!saved) return;
+    return write('autoCopy', async () => {
+      const value = await invoke<boolean>('set_popup_auto_copy', {enabled});
+      setSaved(old => old && {...old, popup_auto_copy:value});
+    }, '');
   }
 
   function saveShortcut() {
@@ -176,10 +197,10 @@ export function useSettings() {
   const ready = connection === '已配置';
 
   return {
-    models, valid, chooseProvider, adjustOpacity, opacity: opacity ?? saved?.opacity ?? 95,
+    models, valid, chooseProvider, adjustOpacity, opacity: opacity ?? saved?.opacity ?? 100,
     saved, draft, edit, dirty, shortcutDirty, saving, feedback, shortcutError, popupError, loadError,
     retry, connection, ready, keyConfigured, keyInput, setKeyInput,
-    saveSettings, saveShortcut, setPopupEnabled, saveKey, deleteKey, dismissNotice: () => setFeedback(null),
+    setHistory, savingHistory, setAutoCopy, saveSettings, saveShortcut, setPopupEnabled, saveKey, deleteKey, dismissNotice: () => setFeedback(null),
   };
 }
 

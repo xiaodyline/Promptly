@@ -24,6 +24,7 @@ export default function App() {
   const config = useSettings();
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('model');
   function openSettings(page: SettingsPage = 'model') {
+    config.setKeyInput('');
     setSettingsPage(page);
     navigate('settings');
   }
@@ -50,7 +51,7 @@ export default function App() {
   }, []);
   const workspace = useWorkspace(
     () => navigate('workspace'),
-    () => { dismiss(); config.setKeyInput(''); },
+    () => { dismiss(); config.setKeyInput(''); window.dispatchEvent(new Event('promptly-clear-input')); },
     () => setHistoryRevision((current) => current + 1),
     config.saved?.provider,
   );
@@ -79,7 +80,7 @@ export default function App() {
       },
     });
   }
-  const feedback = section === 'workspace' ? workspace.feedback : section === 'settings' ? config.feedback : null;
+  const feedback = section === 'workspace' ? workspace.feedback : section === 'settings' && (config.feedback?.tone !== 'success' || config.feedback.text.includes('删除')) ? config.feedback : null;
   const connection = config.ready ? config.saved?.model : config.connection;
 
   return <div className="app-shell">
@@ -102,8 +103,8 @@ export default function App() {
     </header>
     <main ref={main}>
       <div className={`page ${section}-page`}>
-        {section !== 'workspace' && <div className="page-title">
-          <h1>{section === 'history' ? '历史记录' : '设置'}</h1>
+        {section === 'history' && <div className="page-title">
+          <h1>历史记录</h1>
         </div>}
         {config.loadError && <div className="notice error" role="alert">
           <Icon name="alert" /><span>读取配置失败，{config.loadError}</span><button onClick={config.retry}>重新读取</button>
@@ -113,7 +114,7 @@ export default function App() {
           shortcutError={config.shortcutError} ask={ask} onSettings={openSettings} />}
         {section === 'history' && <HistoryView enabled={config.saved?.history_enabled} history={history}
           onOpen={openRecord} onSettings={() => openSettings('privacy')} ask={ask} />}
-        {section === 'settings' && <SettingsView state={config} ask={ask} page={settingsPage} onPage={setSettingsPage} />}
+        {section === 'settings' && <SettingsView state={config} ask={ask} page={settingsPage} onPage={page => { config.setKeyInput(''); setSettingsPage(page); }} />}
       </div>
     </main>
     {dialog}

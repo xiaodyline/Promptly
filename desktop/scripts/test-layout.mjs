@@ -47,6 +47,10 @@ function mockDesktop() {
         case 'background_notice': return {id: 91, revision: 4, history_warning: true, copied: false, failed: false, concise: false};
         case 'show_notice': window.noticeShown = args.id === 91 && args.revision === 4; return;
         case 'plugin:event|unlisten': case 'note_editor_edit': case 'take_capture': case 'cancel_operation': return null;
+        case 'arm_selection': return args.revision;
+        case 'protect_input': return 1;
+        case 'history_count': return history.length;
+        case 'set_popup_auto_copy': case 'set_history_enabled':
         case 'set_popup_enabled': return args.enabled;
         case 'selection_snapshot': return { id: 7, maxHeight: longPopup ? 305 : 400, pinned: false, revision: 0 };
         case 'popup_opacity': return;
@@ -90,7 +94,7 @@ function mockDesktop() {
           if (args.clearAll !== (args.id === null)) throw '删除范围不明确';
           history = args.clearAll ? [] : history.filter((item) => item.id !== args.id);
           return;
-        case 'save_settings': return { ...settings, model: args.model, history_enabled: args.historyEnabled };
+        case 'save_settings': return { ...settings, model: args.model, profiles:{...settings.profiles,[args.provider]:{model:args.model,effort:args.effort}} };
         default: throw new Error('未模拟命令 ' + command);
       }
     },
@@ -123,7 +127,7 @@ async function verifyLayout(page, width, stage, controls = []) {
 
 /** 所有窗口只读取本次 dist 和合成数据，阻止测试页面意外连接外部资源。 */
 async function createPage(browser, width, height) {
-    const page = await browser.newPage({ deviceScaleFactor:width===340 || width===944 ? 1.5 : 1, viewport: { width, height }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
+    const page = await browser.newPage({ deviceScaleFactor:width===340 || width===944 ? 1.5 : width===880 ? 1.25 : 1, viewport: { width, height }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
     const errors = [];
     page.setDefaultTimeout(5000);
     page.on('pageerror', (error) => errors.push(error.message));
@@ -295,10 +299,22 @@ try {
     await verifyLayout(page, width, 'confirm', ['取消', '确认删除']);
     await button('取消').click();
     await button('设置').click();
-    await verifyLayout(page, width, 'settings', ['保存 Key', '保存快捷键', '保存设置']);
+    const category = async (id, label) => {
+      if (width <= 800) await page.locator('.category-picker').selectOption(id);
+      else await button(label).click();
+    };
+    await verifyLayout(page, width, 'settings', ['保存 Key', '保存设置']);
+    await category('popup','划词浮窗');
     await page.getByRole('switch', { name: '划词后自动显示浮窗' }).click();
-    await page.getByText('划词浮窗已开启。').waitFor();
+    await page.getByRole('slider').waitFor();
     await verifyLayout(page, width, 'popup-enabled');
+    await category('shortcut','快捷键');
+    await verifyLayout(page,width,'shortcut',['保存快捷键']);
+    await category('privacy','历史与隐私');
+    await verifyLayout(page,width,'privacy');
+    await category('about','关于');
+    await verifyLayout(page,width,'about');
+    await category('model','模型与服务');
     await page.getByLabel('模型', { exact: true }).selectOption('model-'.repeat(120));
     await button('保存设置').click();
     await page.getByText('设置已保存。').waitFor();
@@ -310,14 +326,23 @@ try {
     await verifyLayout(page, width, 'first', ['配置 API Key', '开始优化']);
     assert.equal(await page.getByLabel('发送与复制说明').count(),0);
     await button('简洁').hover();
-    await page.getByRole('tooltip').getByText(/纠错/).or(page.getByText(/纠错、去冗余/)).first().waitFor();
+    await page.getByRole('tooltip').filter({hasText:'纠错'}).waitFor();
     await page.mouse.move(1,1);
     await button('增强').focus();
     await page.keyboard.press('Escape');
     assert.equal(await page.getByRole('tooltip').count(),0);
     await page.locator('.shortcut-link').focus();
     assert.ok(await page.getByText(/OpenAI 可能按其 API 数据政策保留部分内容/).isVisible());
+    await page.locator('.shortcut-link').click();
+    await button('保存快捷键').waitFor();
+    await button('工作台').click();
+    await button('划词浮窗已关闭').click();
+    await page.getByRole('switch', { name:'划词后自动显示浮窗' }).waitFor();
+    await button('工作台').click();
+    await button('历史保存已关闭').click();
+    await page.getByRole('switch', { name:'保存本地历史记录' }).waitFor();
     await button('配置 API Key').click();
+    await page.getByLabel('API Key', {exact:true}).focus();
     await page.getByLabel('API Key', { exact: true }).fill('synthetic-placeholder');
     await button('工作台').click();
     await button('设置').click();

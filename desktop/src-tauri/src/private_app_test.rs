@@ -217,6 +217,39 @@ pub const IPC_PROBE_JS: &str = r#"
     void window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'promptly-private-selection', payload: null });
   };
   document.body.appendChild(selection);
+  // 非激活桌面无法发出物理按键，仅向已受保护的录制控件派发合成 F22/F23。
+  for (const key of ['F22','F23']) {
+    const trigger=document.createElement('button');
+    trigger.textContent='隔离录制'+key;
+    trigger.style.cssText='position:fixed;right:0;bottom:'+(key==='F22'?0:30)+'px;z-index:9999';
+    trigger.onclick=()=>{
+      const button=document.querySelector('button[aria-label="快捷键"]');
+      button?.click();
+      const timer=setInterval(()=>{
+        if (!button?.isConnected) {clearInterval(timer);return;}
+        if (!button.textContent.includes('请按组合键')) return;
+        clearInterval(timer);
+        button.dispatchEvent(new KeyboardEvent('keydown',{key,code:key,bubbles:true,ctrlKey:true,altKey:true,shiftKey:true}));
+      },30);
+    };
+    document.body.appendChild(trigger);
+  }
+  const focus=document.createElement('button');
+  focus.textContent='隔离聚焦密钥';
+  focus.style.cssText='position:fixed;right:0;bottom:60px;z-index:9999';
+  focus.onclick=()=>{
+    const input=document.querySelector('#key');
+    input?.focus();
+    let remaining=100;
+    const timer=setInterval(()=>{
+      if(!input?.isConnected || --remaining===0){clearInterval(timer);return;}
+      if(input.readOnly || input.disabled)return;
+      clearInterval(timer);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'promptly-synthetic-key');
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    },30);
+  };
+  document.body.appendChild(focus);
 })();
 "#;
 

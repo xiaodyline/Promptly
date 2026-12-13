@@ -145,7 +145,7 @@ impl Store {
             opacity: get("opacity")?
                 .and_then(|s| s.parse().ok())
                 .filter(|v| (80..=100).contains(v))
-                .unwrap_or(95),
+                .unwrap_or(100),
             provider,
             model: profiles[&provider].model.clone(),
             profiles,
@@ -160,16 +160,16 @@ impl Store {
     /// 只更新用户设置字段，避免和并发修改快捷键时互相覆盖。
     #[cfg(test)]
     pub fn save_user_settings(&self, model: &str, history_enabled: bool) -> Result<(), String> {
-        self.save_profile(Provider::OpenAI, model, Effort::Medium, history_enabled)
+        self.save_profile(Provider::OpenAI, model, Effort::Medium)?;
+        self.save_history_enabled(history_enabled)
     }
 
-    /// 只更新当前提供商的选项，事务内同步切换生效目标和历史许可。
+    /// 仅提交当前模型配置，不能写回过期的历史开关。
     pub fn save_profile(
         &self,
         provider: Provider,
         model: &str,
         effort: Effort,
-        history_enabled: bool,
     ) -> Result<(), String> {
         let profile = serde_json::to_string(&Profile {
             model: model.into(),
@@ -181,14 +181,22 @@ impl Store {
         for (name, value) in [
             ("provider", provider.name()),
             (provider.name(), profile.as_str()),
-            (
-                "history_enabled",
-                if history_enabled { "true" } else { "false" },
-            ),
         ] {
             tx.execute("INSERT INTO settings(name,value) VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET value=excluded.value", params![name, value])
                 .map_err(|_| "无法保存设置".to_string())?;
         }
+        tx.commit().map_err(|_| "无法保存设置".to_string())
+    }
+
+    /// 历史保存单独生效，许可版本与开关必须在同一事务提交。
+    pub fn save_history_enabled(&self, history_enabled: bool) -> Result<(), String> {
+        let mut conn = self.0.lock().map_err(|_| "设置暂时不可用")?;
+        let tx = conn.transaction().map_err(|_| "无法保存设置")?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(name,value) VALUES('history_enabled',?1)",
+            [if history_enabled { "true" } else { "false" }],
+        )
+        .map_err(|_| "无法保存历史设置")?;
         // 关闭与失效操作必须原子提交，即便之后马上重新开启也不能追溯保存。
         if !history_enabled {
             tx.execute(
@@ -537,7 +545,7 @@ mod tests {
     fn profiles_survive_restart_and_legacy_model_is_not_reassigned() {
         let s = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
         assert_eq!(s.settings().unwrap().model, "gpt-5.4-mini");
-        assert_eq!(s.settings().unwrap().opacity, 95);
+        assert_eq!(s.settings().unwrap().opacity, 100);
         for old in ["gpt-6-luna", "other"] {
             s.0.lock()
                 .unwrap()
@@ -545,7 +553,8 @@ mod tests {
                 .unwrap();
             assert_eq!(s.settings().unwrap().model, old);
         }
-        s.save_profile(Provider::DeepSeek, "deepseek-flash", Effort::High, true)
+        s.save_history_enabled(true).unwrap();
+        s.save_profile(Provider::DeepSeek, "deepseek-flash", Effort::High)
             .unwrap();
         assert!(s.save_opacity(79).is_err());
         assert!(s.save_opacity(101).is_err());
