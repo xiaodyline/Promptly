@@ -1,3 +1,6 @@
+mod preview;
+mod stream;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
@@ -77,6 +80,7 @@ pub fn request_body(model: &str, original: &str, mode: &str) -> Result<Value, St
     Ok(json!({
         "model": model,
         "store": false,
+        "stream": true,
         "max_output_tokens": 2048,
         "tools": [],
         "input": [
@@ -109,6 +113,7 @@ pub fn parse_response(response: &Value) -> Result<Optimized, String> {
     {
         return Err("模型拒绝处理该请求".into());
     }
+    let mut found = None;
     for item in output {
         if item.get("type").and_then(Value::as_str) != Some("message") {
             continue;
@@ -122,22 +127,29 @@ pub fn parse_response(response: &Value) -> Result<Optimized, String> {
                             .get("text")
                             .and_then(Value::as_str)
                             .ok_or("模型结果为空")?;
-                        let result: Optimized =
-                            serde_json::from_str(raw).map_err(|_| "模型结果格式不正确")?;
-                        if result.optimized_text.trim().is_empty() {
-                            return Err("模型结果为空".into());
+                        if found.is_some() {
+                            return Err("模型返回多份正文，请重试".into());
                         }
-                        if result.optimized_text.contains('\0') {
-                            return Err("模型结果包含不受支持的空字符，请重试".into());
-                        }
-                        return Ok(result);
+                        found = Some(parse_result(raw)?);
                     }
                     _ => {}
                 }
             }
         }
     }
-    Err("模型没有返回可用结果".into())
+    found.ok_or_else(|| "模型没有返回可用结果".into())
+}
+
+/// 两家服务均从完整原始 JSON 反序列化，保留重复字段检测。
+fn parse_result(raw: &str) -> Result<Optimized, String> {
+    let result: Optimized = serde_json::from_str(raw).map_err(|_| "模型结果格式不正确，请重试")?;
+    if result.optimized_text.trim().is_empty() {
+        return Err("模型结果为空，请重试".into());
+    }
+    if result.optimized_text.contains('\0') || result.questions.iter().any(|q| q.contains('\0')) {
+        return Err("模型结果包含不受支持的空字符，请重试".into());
+    }
+    Ok(result)
 }
 
 /// 对两家服务分别编码三档，避免 DeepSeek 把中、高合并为同一档。
@@ -171,7 +183,7 @@ fn payload(
     };
     if provider == Provider::DeepSeek {
         return Ok(
-            json!({"model":model,"thinking":{"type":"enabled"},"reasoning_effort":level,"max_tokens":limit,
+            json!({"model":model,"stream":true,"thinking":{"type":"enabled"},"reasoning_effort":level,"max_tokens":limit,
             "response_format":{"type":"json_object"},
             "messages":[{"role":"system","content":format!("{}\n只输出 JSON，例如 {{\"optimized_text\":\"优化正文\",\"questions\":[]}}",body["input"][0]["content"].as_str().unwrap_or_default())},
             body["input"][1]]}),
@@ -190,11 +202,23 @@ fn endpoint(provider: Provider) -> &'static str {
 }
 
 /// 仅发送到所选服务，不重试其他提供商或记录请求材料。
-pub async fn configured(
+#[cfg(test)]
+async fn configured(
     key: &str,
     settings: &crate::store::Settings,
     original: &str,
     mode: &str,
+) -> Result<Optimized, String> {
+    configured_stream(key, settings, original, mode, |_| {}).await
+}
+
+/// 生产与在线验收共用传输层。进度仅携带已解码的正文片段。
+pub async fn configured_stream(
+    key: &str,
+    settings: &crate::store::Settings,
+    original: &str,
+    mode: &str,
+    progress: impl FnMut(&str),
 ) -> Result<Optimized, String> {
     let p = settings.provider;
     let body = payload(
@@ -204,7 +228,7 @@ pub async fn configured(
         original,
         mode,
     )?;
-    send(client_for(p)?, endpoint(p), key, p, body).await
+    send(client_for(p)?, endpoint(p), key, p, body, progress).await
 }
 
 /// 两个窗口共享同一服务的空闲连接。客户端不持有请求正文或默认凭据。
@@ -245,7 +269,7 @@ async fn optimize_at(
     mode: &str,
 ) -> Result<Optimized, String> {
     let body = request_body(model, original, mode)?;
-    send(client, endpoint, key, Provider::OpenAI, body).await
+    send(client, endpoint, key, Provider::OpenAI, body, |_| {}).await
 }
 
 /// 不向前端泄露服务端原始错误或请求体。
@@ -255,8 +279,9 @@ async fn send(
     key: &str,
     provider: Provider,
     body: Value,
+    mut progress: impl FnMut(&str),
 ) -> Result<Optimized, String> {
-    let response = client
+    let mut response = client
         .post(endpoint)
         .bearer_auth(key)
         .json(&body)
@@ -284,11 +309,38 @@ async fn send(
             _ => format!("{provider:?} 请求失败（HTTP {}）", status.as_u16()),
         });
     }
-    let value: Value = response.json().await.map_err(|_| "模型响应格式不正确")?;
-    decode(provider, &value)
+    let mut decoder = stream::Decoder::new(provider);
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        if error.is_timeout() {
+            "请求超时，请重试"
+        } else {
+            stream::INTERRUPTED
+        }
+    })? {
+        if let Some(done) = decoder.push(&chunk, &mut progress)? {
+            // 成功终态已确认，异步排空很短的尾帧，让分块传输连接能回到池里。
+            if response.content_length().is_none() {
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                        let mut tail = 0;
+                        while let Ok(Some(bytes)) = response.chunk().await {
+                            tail += bytes.len();
+                            if tail > 65536 {
+                                break;
+                            }
+                        }
+                    })
+                    .await;
+                });
+            }
+            return Ok(done);
+        }
+    }
+    Err(stream::INTERRUPTED.into())
 }
 
 /// 只提取正常结束的正文，复用严格字段校验，忽略推理内容。
+#[cfg(test)]
 fn decode(provider: Provider, value: &Value) -> Result<Optimized, String> {
     if provider == Provider::OpenAI {
         return parse_response(value);
@@ -350,6 +402,9 @@ mod tests {
                         r#"{"original_request":"相同原文"}"#
                     );
                     let response=json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":json!({"optimized_text":format!("结果{calls}"),"questions":[]}).to_string()}]}]}).to_string();
+                    let response = format!(
+                        "data: {{\"type\":\"response.completed\",\"response\":{response}}}\n\n"
+                    );
                     let connection = if n + 1 == count {
                         "close"
                     } else {
@@ -393,6 +448,7 @@ mod tests {
                 {
                     let b = payload(p, e, m, "测试", "enhance").unwrap();
                     assert_eq!(b["model"], *m);
+                    assert_eq!(b["stream"], true);
                     assert_eq!(
                         b[if deep {
                             "max_tokens"
@@ -1008,7 +1064,8 @@ mod tests {
             let request: Value =
                 serde_json::from_slice(&bytes[header_end..header_end + content_length]).unwrap();
             let body = json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{\"optimized_text\":\"整理后的需求\",\"questions\":[]}"}]}]}).to_string();
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            let body = format!("data: {{\"type\":\"response.completed\",\"response\":{body}}}\n\n");
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
             request
         });
         let output = optimize_at(

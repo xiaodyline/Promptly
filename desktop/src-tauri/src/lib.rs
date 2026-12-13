@@ -1268,7 +1268,7 @@ async fn request_generation(
             if std::env::var_os("PROMPTLY_PRIVATE_APP_DESKTOP").is_some() {
                 return private_app_test::synthetic_result(&settings.model, &original, &mode);
             }
-            model::configured(&key, &settings, &original, &mode).await
+            model::configured_stream(&key, &settings, &original, &mode, |_| {}).await
         })
         .await?;
     Ok(PendingGeneration {
