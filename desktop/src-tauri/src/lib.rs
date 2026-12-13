@@ -1456,11 +1456,14 @@ async fn list_history<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     query: Option<String>,
     before_id: Option<i64>,
+    mode: Option<String>,
 ) -> Result<HistoryPage, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>()
-            .store
-            .history_page(query.as_deref().unwrap_or_default(), before_id)
+        app.state::<AppState>().store.filtered_history(
+            query.as_deref().unwrap_or_default(),
+            before_id,
+            mode.as_deref(),
+        )
     })
     .await
     .map_err(|_| "无法读取历史记录")?

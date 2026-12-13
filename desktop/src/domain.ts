@@ -13,7 +13,7 @@ export type Captured = { text: string; source: string; clipboard_marker: Clipboa
 export type OperationStart = { ticket: number; clipboard_marker: ClipboardMarker | null };
 export type Result = { optimized_text: string; questions: string[]; history_id: number | null; history_warning: string | null };
 export type HistoryItem = { id: number; original: string; result: string; mode: ResultMode; model: string; created_at: string; questions: string[] };
-export type HistoryPage = { items: HistoryItem[]; next_before: number | null };
+export type HistoryPage = { total: number; matched: number; items: HistoryItem[]; next_before: number | null };
 export type Candidate = { result: Result; mode: Mode; original: string };
 
 // 所有错误均以界面提示呈现，不将原文或密钥写入浏览器日志。

@@ -6,6 +6,9 @@ type Phase = 'initial' | 'more' | 'ready' | 'failed';
 
 /** 只在历史页可见时查询。退出页面会使查询失效，已经确认的删除仍需等待完成。 */
 export function useHistory(visible: boolean, refresh: number, onDeleted: (id: number | null) => void) {
+  const [mode, setMode] = useState('');
+  const [total, setTotal] = useState(0);
+  const [matched, setMatched] = useState(0);
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [query, setQuery] = useState('');
   const [next, setNext] = useState<number | null>(null);
@@ -23,9 +26,11 @@ export function useHistory(visible: boolean, refresh: number, onDeleted: (id: nu
     setPhase(beforeId === null ? 'initial' : 'more');
     setError('');
     try {
-      const page = await invoke<HistoryPage>('list_history', { query: keyword.trim(), beforeId });
+      const page = await invoke<HistoryPage>('list_history', { query: keyword.trim(), beforeId, ...(mode && {mode}) });
       if (ticket !== sequence.current) return;
       setItems((previous) => beforeId === null ? page.items : [...previous, ...page.items]);
+      setTotal(page.total ?? page.items.length);
+      setMatched(page.matched ?? page.items.length);
       setNext(page.next_before);
       setPhase('ready');
     } catch (failure) {
@@ -60,7 +65,7 @@ export function useHistory(visible: boolean, refresh: number, onDeleted: (id: nu
       window.clearTimeout(timer);
       sequence.current++;
     };
-  }, [visible, query, refresh, retryAfterDelete]);
+  }, [visible, query, mode, refresh, retryAfterDelete]);
 
   function search(value: string) {
     if (value === query) return;
@@ -81,6 +86,8 @@ export function useHistory(visible: boolean, refresh: number, onDeleted: (id: nu
       // 清空需要独立的明确指令，不能让丢失的编号默认升级为删除全部。
       await invoke('delete_history', { id, clearAll: id === null });
       // 仅移除目标，不重置已加载的其他页。即使旧请求迟到也不会带回删除项。
+      setTotal(v => id === null ? 0 : Math.max(0,v-1));
+      setMatched(v => id === null ? 0 : Math.max(0,v-1));
       setItems((previous) => id === null ? [] : previous.filter((item) => item.id !== id));
       if (id === null) {
         setNext(null);
@@ -102,7 +109,7 @@ export function useHistory(visible: boolean, refresh: number, onDeleted: (id: nu
   }
 
   return {
-    items, query, phase, next, error, deleting, deleteError, search, remove,
+    items, query, mode, total, matched, setMode, phase, next, error, deleting, deleteError, search, remove,
     reload: () => load(query, next),
   };
 }

@@ -13,7 +13,7 @@ export type Ask = (confirmation: Confirmation) => void;
 export function useConfirmation() {
   const [pending, ask] = useState<Confirmation | null>(null);
   const dismiss = () => ask(null);
-  const dialog = pending && <ConfirmDialog request={pending} dismiss={dismiss} />;
+  const dialog = pending && <ConfirmDialog key={pending.title} request={pending} dismiss={dismiss} />;
   return { ask, dismiss, dialog };
 }
 
@@ -28,7 +28,7 @@ function ConfirmDialog({ request, dismiss }: { request: Confirmation; dismiss: (
     dialog.showModal();
     cancel.current?.focus();
     return () => dialog.close();
-  }, []);
+  }, [request]);
 
   function confirm() {
     // 先关闭对话框再执行一次副作用，后续等待由相应页面的按钮表示。

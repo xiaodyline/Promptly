@@ -1,7 +1,7 @@
 import { Toasts } from './Feedback';
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useLayoutEffect, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import type { Section, SettingsPage } from './domain';
+import type { HistoryItem, Section, SettingsPage } from './domain';
 import { HistoryView } from './HistoryView';
 import { useHistory } from './useHistory';
 import { Workspace } from './Workspace';
@@ -56,6 +56,29 @@ export default function App() {
   );
   // 切换页面时保留在途删除，避免新页面在后端提交前取到旧记录。
   const history = useHistory(section === 'history', historyRevision, workspace.detachHistory);
+  // 对话框可能跨越异步刷新。确认只对仍存在的记录和当时所见编辑版本有效。
+  const version = [workspace.original, workspace.result, workspace.candidate, workspace.phase, workspace.undoAvailable, workspace.redoAvailable];
+  const latest = useRef({workspace, history, version});
+  useLayoutEffect(() => { latest.current = {workspace, history, version}; });
+  function openRecord(item: HistoryItem) {
+    const snapshot = latest.current;
+    const w = snapshot.workspace;
+    const record = snapshot.history.items.find(row => row.id === item.id);
+    if (!record || snapshot.history.deleting) return;
+    if (!w.canReset && !w.busy && !w.copying) { void w.openHistory(record); return; }
+    ask({
+      title: '替换工作台内容？',
+      detail: '打开记录将替换当前原文、编辑稿、候选和撤销记录。进行中的优化将停止，已发送的内容无法撤回。',
+      action: '确认替换',
+      onConfirm: () => {
+        const now = latest.current;
+        const target = now.history.items.find(row => row.id === item.id);
+        if (!target || now.history.deleting) return;
+        if (target !== record || now.version.some((v,i) => v !== snapshot.version[i])) { openRecord(target); return; }
+        void now.workspace.openHistory(target);
+      },
+    });
+  }
   const feedback = section === 'workspace' ? workspace.feedback : section === 'settings' ? config.feedback : null;
   const connection = config.ready ? config.saved?.model : config.connection;
 
@@ -89,7 +112,7 @@ export default function App() {
         {section === 'workspace' && <Workspace state={workspace} settings={config.saved}
           shortcutError={config.shortcutError} ask={ask} onSettings={openSettings} />}
         {section === 'history' && <HistoryView enabled={config.saved?.history_enabled} history={history}
-          onOpen={workspace.openHistory} onSettings={() => openSettings('privacy')} ask={ask} />}
+          onOpen={openRecord} onSettings={() => openSettings('privacy')} ask={ask} />}
         {section === 'settings' && <SettingsView state={config} ask={ask} page={settingsPage} onPage={setSettingsPage} />}
       </div>
     </main>

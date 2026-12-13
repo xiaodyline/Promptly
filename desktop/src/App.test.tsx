@@ -266,6 +266,53 @@ describe('本地历史查询', () => {
   });
   const page = (id: number, next: number | null = null) => ({ items: [item(id)], next_before: next });
 
+  it('预览、复制和取消替换均不改动原稿，模式筛选独立传递', async () => {
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((cmd, args) => cmd === 'list_history'
+      ? Promise.resolve({items:[item(2),item(1)],total:2,matched:2,next_before:null})
+      : cmd === 'copy_result' ? Promise.resolve({history_warning:null}) : fallback(cmd,args));
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('原始需求'), {target:{value:'未保存'}});
+    fireEvent.click(screen.getByRole('button',{name:'历史记录'}));
+    const first = await screen.findByRole('button',{name:/原文2/});
+    fireEvent.keyDown(first, {key:'ArrowDown'});
+    expect(screen.getByText('问题1')).toBeTruthy();
+    fireEvent.click(screen.getByText('复制正文'));
+    await screen.findByText('已复制');
+    expect(calls.invoke).toHaveBeenCalledWith('copy_result',{text:'结果1',historyId:null});
+    fireEvent.doubleClick(first);
+    fireEvent.click(screen.getByText('取消'));
+    fireEvent.change(screen.getByLabelText('筛选模式'), {target:{value:'enhance'}});
+    await waitFor(()=>expect(calls.invoke).toHaveBeenCalledWith('list_history',{mode:'enhance',query:'',beforeId:null}));
+    fireEvent.click(screen.getByRole('button',{name:'工作台'}));
+    expect(screen.getByDisplayValue('未保存')).toBeTruthy();
+  });
+
+  it('确认期间任务完成必须再次确认，目标被移除后不覆盖当前结果', async () => {
+    const pending = deferred<ReturnType<typeof result>>();
+    let refresh!: (event:{payload:string}) => void;
+    calls.listen.mockImplementation(async (event,cb) => { if(event==='promptly-popup-action') refresh=cb; return () => {}; });
+    let removed = false;
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((cmd,args) => cmd==='list_history' ? Promise.resolve(removed ? {items:[],next_before:null}:page(3))
+      : cmd==='optimize' ? pending.promise : fallback(cmd,args));
+    render(<App/>);
+    fireEvent.change(screen.getByLabelText('原始需求'), {target:{value:'工作稿'}});
+    fireEvent.click(screen.getByRole('button',{name:/开始优化/}));
+    await waitFor(()=>expect(calls.invoke.mock.calls.some(([cmd])=>cmd==='optimize')).toBe(true));
+    fireEvent.click(screen.getByText('历史记录'));
+    fireEvent.click(await screen.findByText('在工作台打开'));
+    await act(async()=>pending.resolve(result('完成稿')));
+    fireEvent.click(screen.getByText('确认替换'));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    removed = true;
+    act(()=>refresh({payload:'history'}));
+    await screen.findByText('暂无历史记录');
+    fireEvent.click(screen.getByText('确认替换'));
+    fireEvent.click(screen.getByText('工作台'));
+    expect(screen.getByDisplayValue('完成稿')).toBeTruthy();
+  });
+
   it('旧润色记录只读恢复，再次生成使用增强且保留原记录', async () => {
     const old = page(31);
     const fallback = calls.invoke.getMockImplementation()!;
@@ -276,7 +323,7 @@ describe('本地历史查询', () => {
     });
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: '历史记录' }));
-    fireEvent.click(await screen.findByRole('button', { name: '查看' }));
+    fireEvent.click(await screen.findByRole('button', { name: '在工作台打开' }));
     expect(screen.getByText('由润色模式生成')).toBeTruthy();
     expect(screen.getByRole('button', { name: '增强' }).getAttribute('aria-pressed')).toBe('true');
     expect(calls.invoke.mock.calls.some(([cmd]) => cmd === 'optimize')).toBe(false);
@@ -297,15 +344,15 @@ describe('本地历史查询', () => {
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: '历史记录' }));
     fireEvent.click(await screen.findByRole('button', { name: '加载更多' }));
-    await screen.findByText('原文1');
-    expect(screen.getByText('原文31')).toBeTruthy();
+    await screen.findAllByText('原文1');
+    expect(screen.getAllByText('原文31')[0]).toBeTruthy();
     expect(calls.invoke).toHaveBeenCalledWith('list_history', { query: '', beforeId: 31 });
     const time = new Intl.DateTimeFormat('zh-CN', {
       year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     }).format(new Date(Date.UTC(2026, 0, 1, 23, 30)));
-    expect(screen.getAllByText(time)).toHaveLength(2);
+    expect(screen.getByText(time)).toBeTruthy();
     expect(screen.queryByText('加载更多')).toBeNull();
-    fireEvent.click(screen.getAllByRole('button', { name: '查看' })[1]);
+    fireEvent.doubleClick(screen.getAllByText('原文1')[0]);
     expect(screen.getByDisplayValue('结果1')).toBeTruthy();
     expect(screen.getByText('问题1')).toBeTruthy();
     expect(calls.invoke.mock.calls.some(([name]) => ['auto_copy', 'optimize'].includes(name))).toBe(false);
@@ -328,10 +375,11 @@ describe('本地历史查询', () => {
     await waitFor(() => expect(calls.invoke).toHaveBeenCalledWith('list_history', { query: '', beforeId: null }));
     expect(screen.getByText('正在读取历史…')).toBeTruthy();
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: '中文%_' } });
-    await screen.findByText('原文8');
+    await screen.findAllByText('原文8');
     expect(calls.invoke).toHaveBeenCalledWith('list_history', { query: '中文%_', beforeId: null });
     await act(async () => old.resolve(page(5)));
     expect(screen.queryByText('原文5')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByRole('button', { name: '清空历史' }));
     expect(screen.getByRole('dialog').textContent).toContain('当前搜索未显示');
     fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
@@ -366,7 +414,7 @@ describe('本地历史查询', () => {
     await waitFor(() => expect(screen.queryByText('原文3')).toBeNull());
     await act(async () => late.resolve(page(3)));
     expect(screen.queryByText('原文3')).toBeNull();
-    expect(screen.getByText('原文2')).toBeTruthy();
+    expect(screen.getAllByText('原文2')[0]).toBeTruthy();
   });
 
   it('删除未返回就离开并重进历史，完成后不再显示旧行', async () => {
@@ -531,7 +579,7 @@ describe('优化工作区', () => {
     expect(detail.textContent).toContain('历史默认关闭');
     expect(calls.invoke.mock.calls.some(([command]) => command === 'optimize')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: /历史记录/ }));
-    fireEvent.focus(await screen.findByLabelText('历史存储说明'));
+    fireEvent.focus(await screen.findByRole('button', {name:/历史保存已/}));
     await waitFor(() => expect(screen.getByText(/删除不保证安全擦除/)).toBeTruthy());
   });
 
@@ -752,8 +800,9 @@ describe('优化工作区', () => {
     fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
     await waitFor(() => expect(calls.invoke.mock.calls.some(([command]) => command === 'optimize')).toBe(true));
     fireEvent.click(screen.getByRole('button', { name: /历史记录/ }));
-    await waitFor(() => expect(screen.getByRole('button', { name: '查看' })).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: '查看' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '在工作台打开' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '在工作台打开' }));
+    fireEvent.click(screen.getByRole('button', { name:'确认替换' }));
     expect(screen.getByText('来源：历史记录')).toBeTruthy();
     expect(screen.getByRole('button', { name: /切换记录中/ }).hasAttribute('disabled')).toBe(true);
     expect(screen.queryByText('正在优化…')).toBeNull();
@@ -777,18 +826,20 @@ describe('优化工作区', () => {
     });
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: /历史记录/ }));
-    await waitFor(() => expect(screen.getByText('第一条原文')).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText('第一条原文')[0]).toBeTruthy());
     fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
     expect(calls.invoke.mock.calls.some(([name]) => name === 'delete_history')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    expect(screen.getByText('第一条原文')).toBeTruthy();
+    expect(screen.getAllByText('第一条原文')[0]).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await waitFor(() => expect(screen.queryByText('第一条原文')).toBeNull());
-    expect(screen.getByText('第二条原文')).toBeTruthy();
+    expect(screen.getAllByText('第二条原文')[0]).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByRole('button', { name: '清空历史' }));
     fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
     await waitFor(() => expect(screen.getByText('暂无历史记录')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     expect(screen.getByRole('button', { name: '清空历史' }).hasAttribute('disabled')).toBe(true);
   });
 

@@ -37,6 +37,8 @@ pub struct HistoryItem {
 pub struct HistoryPage {
     pub items: Vec<HistoryItem>,
     pub next_before: Option<i64>,
+    pub total: i64,
+    pub matched: i64,
 }
 
 const HISTORY_PAGE_SIZE: usize = 30;
@@ -302,43 +304,74 @@ impl Store {
     }
 
     /// 在本地按原文或正文检索。instr 将百分号和下划线当作普通字符。
+    #[cfg(test)]
     pub fn history_page(&self, query: &str, before_id: Option<i64>) -> Result<HistoryPage, String> {
+        self.filtered_history(query, before_id, None)
+    }
+
+    /// 计数不受游标影响。两次查询共用同一过滤条件及连接锁，旧润色仅参与增强筛选。
+    pub fn filtered_history(
+        &self,
+        query: &str,
+        before_id: Option<i64>,
+        mode: Option<&str>,
+    ) -> Result<HistoryPage, String> {
+        let mode = mode.unwrap_or("");
+        if !matches!(mode, "" | "concise" | "enhance") {
+            return Err("无效历史模式".into());
+        }
+        let filter =
+            "(?1='' OR instr(lower(original),lower(?1))>0 OR instr(lower(result),lower(?1))>0)
+                    AND (?2='' OR mode=?2 OR (?2='enhance' AND mode='polish'))";
         let conn = self
             .0
             .lock()
             .map_err(|_| "历史记录暂时不可用".to_string())?;
         // 按主键范围继续，翻页时新增、删除或清空记录不会使偏移量漂移。
         let upper = before_id.map_or(i64::MAX, |id| id.saturating_sub(1));
-        let mut statement = conn
-            .prepare(
-                "SELECT id,original,result,mode,model,created_at,questions
-             FROM history
-             WHERE id<=?1 AND (?2='' OR instr(lower(original),lower(?2))>0
-                                   OR instr(lower(result),lower(?2))>0)
-             ORDER BY id DESC LIMIT ?3",
+        let (total, matched) = conn
+            .query_row(
+                &format!("SELECT count(*),count(*) FILTER (WHERE {filter}) FROM history"),
+                params![query.trim(), mode],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
+            .map_err(|_| "无法统计历史记录")?;
+        let mut statement = conn
+            .prepare(&format!(
+                "SELECT id,original,result,mode,model,created_at,questions FROM history
+             WHERE {filter} AND id<=?3 ORDER BY id DESC LIMIT ?4"
+            ))
             .map_err(|_| "无法读取历史记录".to_string())?;
         let mut items = statement
-            .query_map(params![upper, query.trim(), HISTORY_PAGE_SIZE + 1], |row| {
-                Ok(HistoryItem {
-                    id: row.get(0)?,
-                    original: row.get(1)?,
-                    result: row.get(2)?,
-                    mode: row.get(3)?,
-                    model: row.get(4)?,
-                    created_at: row.get(5)?,
-                    // 个别旧数据损坏时仍允许用户取回原文和正文。
-                    questions: serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default(),
-                })
-            })
+            .query_map(
+                params![query.trim(), mode, upper, HISTORY_PAGE_SIZE + 1],
+                |row| {
+                    Ok(HistoryItem {
+                        id: row.get(0)?,
+                        original: row.get(1)?,
+                        result: row.get(2)?,
+                        mode: row.get(3)?,
+                        model: row.get(4)?,
+                        created_at: row.get(5)?,
+                        // 个别旧数据损坏时仍允许用户取回原文和正文。
+                        questions: serde_json::from_str(&row.get::<_, String>(6)?)
+                            .unwrap_or_default(),
+                    })
+                },
+            )
             .map_err(|_| "无法读取历史记录".to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| "无法读取历史记录".to_string())?;
-        // 只多读一条来确认后续页，避免每次搜索都额外扫描整表做计数。
+        // 只多读一条来确认后续页，计数与分页独立。
         let next_before =
             (items.len() > HISTORY_PAGE_SIZE).then(|| items[HISTORY_PAGE_SIZE - 1].id);
         items.truncate(HISTORY_PAGE_SIZE);
-        Ok(HistoryPage { items, next_before })
+        Ok(HistoryPage {
+            items,
+            next_before,
+            total,
+            matched,
+        })
     }
 
     /// 仅在手动复制关联的记录时读取许可，无历史记录的正文可直接复制。
@@ -431,6 +464,23 @@ mod tests {
         assert_eq!(special.items.len(), 1);
         assert_eq!(special.items[0].id, 2);
         assert!(special.next_before.is_none());
+        assert_eq!((special.total, special.matched), (241, 1));
+        store
+            .save_history("旧记录", "内容", "polish", "model")
+            .unwrap();
+        let filtered = store
+            .filtered_history("记录", None, Some("enhance"))
+            .unwrap();
+        assert_eq!((filtered.total, filtered.matched), (242, 241));
+        assert_eq!(filtered.items[0].mode, "polish");
+        assert_eq!(
+            store
+                .filtered_history("", None, Some("concise"))
+                .unwrap()
+                .matched,
+            1
+        );
+        assert!(store.filtered_history("", None, Some("invalid")).is_err());
         assert!(store.history_page("未匹配", None).unwrap().items.is_empty());
     }
 

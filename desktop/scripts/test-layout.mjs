@@ -85,7 +85,7 @@ function mockDesktop() {
         case 'copy_result': case 'copy_selection': return { history_warning: null };
         case 'list_history':
           if (args.query === '长文本') return { items: [{ ...sample, model: 'x'.repeat(400), original: 'X'.repeat(600) }], next_before: null };
-          return { items: history, next_before: null };
+          return { items: history, total:history.length, matched:history.length, next_before: null };
         case 'delete_history':
           if (args.clearAll !== (args.id === null)) throw '删除范围不明确';
           history = args.clearAll ? [] : history.filter((item) => item.id !== args.id);
@@ -280,11 +280,17 @@ try {
     await page.getByText('X'.repeat(600), { exact: true }).waitFor();
     await verifyLayout(page, width, 'long', ['重新生成', '复制']);
     await button('历史记录').click();
-    await button('查看').first().waitFor();
+    await page.locator('.archive-entry').first().waitFor();
+    await page.locator('.archive-entry').first().click();
+    await button('在工作台打开').waitFor();
+    assert.equal(await page.locator('.workspace-page').count(),0);
+    await verifyLayout(page,width,'detail',['在工作台打开']);
+    if (width <= 800) await button('‹ 返回列表').click();
     await verifyLayout(page, width, 'history');
     await page.getByRole('searchbox').fill('长文本');
-    await page.getByText('X'.repeat(600), { exact: true }).waitFor();
+    await page.locator('.archive-entry').getByText('X'.repeat(600), {exact:true}).waitFor();
     await verifyLayout(page, width, 'history-long');
+    await page.locator('.archive-entry').first().hover();
     await button('删除').first().click();
     await verifyLayout(page, width, 'confirm', ['取消', '确认删除']);
     await button('取消').click();
