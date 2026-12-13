@@ -24,10 +24,10 @@ function mockDesktop() {
   const sample = {
     original: '帮我整理一份项目周报，重点说下进度、遇到的问题和下周的工作，不要超过 500 字。',
     result: '请撰写一份 500 字以内的项目周报，涵盖本周进度、遇到的问题及下周工作计划。',
-    model: 'gpt-5.4-mini', mode: 'enhance', questions: ['本周有哪些具体进展和问题？'],
+    model: 'gpt-6-luna', mode: 'enhance', questions: ['本周有哪些具体进展和问题？'],
     created_at: '2026-12-10 06:31:00', id: 8,
   };
-  const catalog = { OpenAI:[sample.model,'model-'.repeat(120)],DeepSeek:['deepseek-flash','deepseek-v4-pro'] };
+  const catalog = { OpenAI:[sample.model,'gpt-5.4-mini','model-'.repeat(120)],DeepSeek:['deepseek-flash','deepseek-v4-pro'] };
   const settings = { provider:'OpenAI',opacity:95,profiles:{OpenAI:{model:sample.model,effort:'medium'},DeepSeek:{model:'deepseek-flash',effort:'medium'}},model: sample.model, history_enabled: true, shortcut: 'Ctrl+Alt+Shift+P', popup_enabled: false };
   let history = [
     sample,
@@ -290,7 +290,7 @@ try {
     await page.goto(origin);
     const button = (name) => page.getByRole('button', { name, exact: true });
     const original = page.getByLabel('原始需求', { exact: true });
-    await button('gpt-5.4-mini').waitFor();
+    await button('gpt-6-luna').waitFor();
     await verifyLayout(page, width, 'workspace', ['开始优化']);
     await original.fill('帮我整理一份项目周报，重点说下进度、遇到的问题和下周的工作，不要超过 500 字。');
     await original.press('Control+Enter');
@@ -346,6 +346,10 @@ try {
       else await button(label).click();
     };
     await verifyLayout(page, width, 'settings', ['保存 Key', '保存设置']);
+    const model = page.getByLabel('模型', {exact:true});
+    await model.selectOption('gpt-5.4-mini');
+    await button('恢复默认型号与档位').click();
+    assert.equal(await model.inputValue(), 'gpt-6-luna');
     await category('popup','划词浮窗');
     await page.getByRole('switch', { name: '划词后自动显示浮窗' }).click();
     await page.getByRole('slider').waitFor();

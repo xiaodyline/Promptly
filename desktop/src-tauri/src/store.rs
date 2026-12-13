@@ -542,11 +542,29 @@ mod tests {
     }
 
     #[test]
+    fn explicit_mini_survives_luna_default_and_restart() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        store
+            .save_profile(Provider::OpenAI, "gpt-5.4-mini", Effort::Low)
+            .unwrap();
+        let settings = Store::from_connection(store.0.into_inner().unwrap())
+            .unwrap()
+            .settings()
+            .unwrap();
+        assert_eq!(settings.model, "gpt-5.4-mini");
+        assert_eq!(settings.profiles[&Provider::OpenAI].effort, Effort::Low);
+        assert_eq!(
+            settings.profiles[&Provider::DeepSeek].model,
+            "deepseek-flash"
+        );
+    }
+
+    #[test]
     fn profiles_survive_restart_and_legacy_model_is_not_reassigned() {
         let s = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
-        assert_eq!(s.settings().unwrap().model, "gpt-5.4-mini");
+        assert_eq!(s.settings().unwrap().model, "gpt-6-luna");
         assert_eq!(s.settings().unwrap().opacity, 100);
-        for old in ["gpt-6-luna", "other"] {
+        for old in ["gpt-5.4-mini", "gpt-6-luna", "other"] {
             s.0.lock()
                 .unwrap()
                 .execute("INSERT OR REPLACE INTO settings VALUES('model',?1)", [old])

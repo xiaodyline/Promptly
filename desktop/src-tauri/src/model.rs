@@ -27,7 +27,7 @@ impl Provider {
     /// 每家首项用于没有历史选择的新配置。
     pub fn models(self) -> &'static [&'static str] {
         match self {
-            Self::OpenAI => &["gpt-5.4-mini", "gpt-6-luna"],
+            Self::OpenAI => &["gpt-6-luna", "gpt-5.4-mini"],
             Self::DeepSeek => &["deepseek-flash", "deepseek-v4-pro"],
         }
     }

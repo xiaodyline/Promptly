@@ -21,7 +21,7 @@ let failed = false;
 
 /** 模拟固定的分片节奏和复制结果，时间戳均使用页面同一时钟。 */
 function mockDesktop({ kind }) {
-  const model = 'gpt-5.4-mini';
+  const model = 'gpt-6-luna';
   const settings = { provider:'OpenAI', opacity:95, profiles:{ OpenAI:{model,effort:'medium'}, DeepSeek:{model:'deepseek-flash',effort:'medium'} }, model, history_enabled:false, shortcut:'Ctrl+Alt+Shift+P', popup_enabled:false };
   const chunks = kind === 'short' ? ['第一段内容。','第二段内容。','最终内容。'] : Array.from({length: 12}, (_, i) => `第${i}段合成文本。`.repeat(20));
   const delays = kind === 'burst' ? chunks.map((_, i) => 120 + i * 2) : chunks.map((_, i) => 120 + i * 70);
@@ -106,7 +106,7 @@ async function run(version, kind, cancel) {
   try {
     await page.addInitScript(mockDesktop,{kind});
     await page.goto(origin);
-    await page.getByRole('button',{name:'gpt-5.4-mini',exact:true}).waitFor();
+    await page.getByRole('button',{name:'gpt-6-luna',exact:true}).waitFor();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await page.getByLabel('原始需求',{exact:true}).fill('合成测试文本');
     await page.getByRole('button',{name:'开始优化',exact:true}).click();
