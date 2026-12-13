@@ -613,7 +613,7 @@ pub(super) fn test_copy(text: &str) -> Result<(), &'static str> {
     Ok(())
 }
 enum Baseline {
-    System(Option<crate::clipboard::Marker>),
+    System(Option<u32>),
     #[cfg(any(test, all(debug_assertions, feature = "private-desktop-test")))]
     Memory(String),
 }
@@ -626,7 +626,7 @@ impl Baseline {
             #[cfg(not(any(test, all(debug_assertions, feature = "private-desktop-test"))))]
             return Self::System(None);
         }
-        Self::System(crate::clipboard::popup_snapshot().filter(|m| m.matches_sequence(sequence)))
+        Self::System(sequence.filter(|n| *n != 0))
     }
     fn deliver<G>(
         self,
@@ -637,7 +637,7 @@ impl Baseline {
         match self {
             Self::System(None) => Ok(false),
             Self::System(Some(marker)) => {
-                crate::clipboard::copy_if_unchanged(marker, text.to_owned(), authorize)
+                crate::clipboard::copy_popup(marker, text.to_owned(), authorize)
             }
             #[cfg(any(test, all(debug_assertions, feature = "private-desktop-test")))]
             Self::Memory(before) => {
@@ -705,10 +705,9 @@ pub(super) async fn optimize_selection(
     };
     let outcome = async {
         let settings = state.store.settings()?;
-        let baseline =
-            tauri::async_runtime::spawn_blocking(move || Baseline::capture(testing, sequence));
+        let baseline = Baseline::capture(testing, sequence);
         let mut emit = crate::generation::sender(&popup.requests.revision, ticket, on_progress);
-        // 基准读取不再串行阻挡模型首字。快照完成过晚或状态不明时放弃自动写入。
+        // 浮窗不再启动读取旧剪贴板内容的子进程。
         let pending = request_generation(
             &state,
             &popup.requests,
@@ -730,7 +729,6 @@ pub(super) async fn optimize_selection(
             },
         )
         .await?;
-        let baseline = baseline.await.unwrap_or(Baseline::System(None));
         let handle = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let popup = handle.state::<Popup>();
