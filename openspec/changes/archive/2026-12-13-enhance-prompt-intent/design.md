@@ -12,7 +12,7 @@
 
 ### 一次请求，公共指令后追加一个模式段
 
-在 Rust 侧集中管理以下文案。根据[四轮开发样例评审](../../../desktop/evaluation/runs/intent-review.md)补充回退范围、技术限制和核验边界。一次调用即可同时返回正文和问题，避免拆成意图识别、改写两次调用。保持 original_request 的 JSON 编码、无工具、store=false、2048 输出上限及严格结果结构。
+在 Rust 侧集中管理以下文案。根据[四轮开发样例评审](../../../../desktop/evaluation/runs/intent-review.md)补充回退范围、技术限制和核验边界。一次调用即可同时返回正文和问题，避免拆成意图识别、改写两次调用。保持 original_request 的 JSON 编码、无工具、store=false、2048 输出上限及严格结果结构。
 
 **公共指令**
 
