@@ -63,6 +63,33 @@ describe('正文流与等待反馈', () => {
     expect(frames[3]).toBe('');
   });
 
+  it('终态到达时只剩一帧的已知正文立即交付，不重新拆成三帧', () => {
+    const paint = vi.fn();
+    const p = playback(paint, false);
+    const text = '文'.repeat(300);
+    p.receive({ seq: 0, text });
+    vi.advanceTimersByTime(32);
+    expect(paint.mock.lastCall?.[0].text).toBe(text.slice(0, 200));
+    p.finish(text);
+    expect(paint.mock.lastCall?.[0].text).toBe('');
+    vi.runAllTimers();
+    expect(paint).toHaveBeenCalledTimes(3);
+  });
+
+  it('终态额外带来未预览的长后缀时仍然分段', () => {
+    const paint = vi.fn();
+    const p = playback(paint, false);
+    const text = '文'.repeat(300);
+    p.receive({ seq: 0, text });
+    vi.advanceTimersByTime(32);
+    p.finish(text + '后缀'.repeat(300));
+    expect(paint.mock.lastCall?.[0]).toMatchObject({ text: text.slice(0, 200), finishing: true });
+    vi.advanceTimersByTime(32);
+    expect(paint.mock.lastCall?.[0].text.length).toBeGreaterThan(200);
+    vi.advanceTimersByTime(118);
+    expect(paint.mock.lastCall?.[0].text).toBe('');
+  });
+
   it('绘制停滞不吞掉分段，150ms 截止时即使没有绘制回调也能结束', () => {
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(55);
     const cancel = vi.spyOn(window, 'cancelAnimationFrame');

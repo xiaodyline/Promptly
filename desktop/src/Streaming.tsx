@@ -103,7 +103,10 @@ export function playback(paint: (view: Display) => void, reduced: boolean) {
       }
       // 若末帧先于排队的 IPC 片段抵达，改用校验过的全文，仅补齐尚未展示的后缀。
       deadline = performance.now() + 150;
-      pending = text.slice(displayed.length);
+      const rest = text.slice(displayed.length);
+      // 按原节奏下一帧就能追平时，直接交给完整编辑稿。只有此前未收到的长后缀才需要重新分段。
+      if (steps === 1 && pending === rest) { stop(); return; }
+      pending = rest;
       if (steps < 2 && pending.length > 20) steps = 3;
       later(stop, 150);
       // 终态与首片可能落在同一事件循环。沿用已经排好的下一帧，避免一次渲染吞掉前两段。
