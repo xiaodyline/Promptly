@@ -1,6 +1,6 @@
-# Promptly 桌面应用 0.3.0
+# Promptly 桌面应用 0.4.0
 
-Promptly 使用 React、TypeScript、Tauri 2 和 Rust。0.3.0 加入[可开关的划词浮窗](evaluation/selection-popup-0.3.0.md)。既有工作台和 Windows MVP 的验证范围分别见 [0.2.0 审查记录](evaluation/workspace-0.2.0.md)和 [MVP 归档](../openspec/changes/archive/2026-12-12-promptly-windows-mvp/)。
+Promptly 使用 React、TypeScript、Tauri 2 和 Rust。0.4.0 提供流式预览、连接复用与后台划词交付，见[响应与发布验收](evaluation/response/README.md)。0.3.0 加入[可开关的划词浮窗](evaluation/selection-popup-0.3.0.md)。既有工作台和 Windows MVP 的验证范围分别见 [0.2.0 审查记录](evaluation/workspace-0.2.0.md)和 [MVP 归档](../openspec/changes/archive/2026-12-12-promptly-windows-mvp/)。
 
 ## 运行和构建
 
@@ -108,4 +108,4 @@ Codex 探针、快捷键、浮窗、托盘和凭据的当前观察与未验证�
 
 ## 卸载
 
-NSIS 卸载脚本提供删除应用数据的选项，默认不勾选。脚本本身没有删除 Windows 凭据的步骤。0.1.0 的安装、同版本更新和保留数据卸载曾验证设置与历史仍在。0.2.0 和 0.3.0 未执行安装和卸载。若要移除 Key，请先在应用设置中删除，或卸载后在 Windows 凭据管理器中删除 Promptly 的凭据。数据库删除不等于安全擦除。
+NSIS 卸载脚本提供删除应用数据的选项，默认不勾选。脚本本身没有删除 Windows 凭据的步骤。0.1.0 的安装、同版本更新和保留数据卸载曾验证设置与历史仍在。0.2.0 至 0.4.0 未执行安装和卸载。若要移除 Key，请先在应用设置中删除，或卸载后在 Windows 凭据管理器中删除 Promptly 的凭据。数据库删除不等于安全擦除。

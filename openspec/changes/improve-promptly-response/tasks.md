@@ -31,7 +31,7 @@
 
 ## 5. 打包与当日回归
 
-- [ ] 5.1 同步版本及锁文件，按 desktop/README.md 执行 npm run check、npm test、npm run test:layout、cargo fmt --check 和 cargo test --locked --all-targets。仅运行非交互隔离剪贴板测试，逐项记录跳过和失败。
+- [x] 5.1 同步版本及锁文件，按 desktop/README.md 执行 npm run check、npm test、npm run test:layout、cargo fmt --check 和 cargo test --locked --all-targets。仅运行非交互隔离剪贴板测试，逐项记录跳过和失败。
 - [ ] 5.2 重新构建发布 EXE 和 NSIS 安装包，运行 verify-windows-package.ps1 核对版本、架构和包内 EXE 哈希，另用 Get-AuthenticodeSignature 核验签名。保存可定位的产物路径与 SHA-256，排除测试注入。
 - [ ] 5.3 由 GPT-6.1 Terra 子代理在打包后执行当日离线回归，核对发布程序哈希，用合成测试核对拖选、双击、快捷键、托盘、固定、找回、取消、后台复制、剪贴板变化、快速重选和焦点逻辑。取消真实桌面操作。
 - [ ] 5.4 同一测试负责人复测当日双模式语义、旧历史兼容、连续编辑润色、服务配置与思考档位、凭据掩码、设置恢复、透明度、帮助、Toast、四种确认及最小窗口。结合 13 条样例、离线契约与界面证据，区分模拟和真实模型结果，不修改用户真实密钥和历史。

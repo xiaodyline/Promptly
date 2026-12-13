@@ -618,20 +618,36 @@ impl Baseline {
     }
 }
 
+/// 浮窗提交的选区编号和编辑版本不可分割，服务配置和凭据完全由后端选择。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SelectionInput {
+    id: u64,
+    mode: String,
+    revision: u64,
+    version: Option<u64>,
+    draft: Option<String>,
+    #[serde(default)]
+    retry: bool,
+}
+
 /// 首次仅取本地选区，后续仅取明确提交的编辑稿。基准采集和条件写入均离开 UI 线程。
 #[tauri::command]
 pub(super) async fn optimize_selection(
     app: AppHandle,
     state: State<'_, AppState>,
     popup: State<'_, Popup>,
-    id: u64,
-    mode: String,
-    revision: u64,
-    version: Option<u64>,
-    draft: Option<String>,
+    input: SelectionInput,
     on_progress: tauri::ipc::Channel<crate::generation::Delta>,
-    retry: Option<bool>,
 ) -> Result<PopupResult, String> {
+    let SelectionInput {
+        id,
+        mode,
+        revision,
+        version,
+        draft,
+        retry,
+    } = input;
     // 接受点击时先记录序列号，随后即使工作进程排队也不能覆盖用户新复制的内容。
     let testing = popup.testing;
     let sequence = if testing {
@@ -661,11 +677,13 @@ pub(super) async fn optimize_selection(
         let pending = request_generation(
             &state,
             &popup.requests,
-            ticket,
-            original,
-            mode,
-            settings,
-            retry.unwrap_or(false),
+            crate::GenerationInput {
+                ticket,
+                original,
+                mode,
+                settings,
+                retry,
+            },
             |text| {
                 if let Ok(mut session) = popup.lock()
                     && let Ok(s) = session.current(id)

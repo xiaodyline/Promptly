@@ -172,9 +172,11 @@ function SelectionCard({ selection }: { selection: Selection }) {
         setNotice({ text: feedback.history_warning ?? '已复制到剪贴板', tone:feedback.history_warning ? 'warning' : 'success', copy:true });
       } else if (next !== 'copy') {
         const preview = stream.begin();
-        const value = await invoke<Delivery>('optimize_selection', { id, mode: next, revision,
-          onProgress: preview.channel(), ...(retry && { retry }),
-          ...(result && { version:result.version, draft:result.optimized_text }) });
+        const value = await invoke<Delivery>('optimize_selection', {
+          input: { id, mode: next, revision, ...(retry && { retry }),
+            ...(result && { version: result.version, draft: result.optimized_text }) },
+          onProgress: preview.channel(),
+        });
         if (revision !== operation.current) return;
         preview.finish(value.optimized_text);
         edit.current = 0;

@@ -16,7 +16,7 @@ const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
 export function playback(paint: (view: Display) => void, reduced: boolean) {
   let active = true, ended = false, next = 0, displayed = '', pending = '';
   let tick: number | undefined;
-  let deadline = 0;
+  let deadline = 0, steps = 0;
   const timers = new Set<number>();
   function later(fn: () => void, ms: number) {
     const id = window.setTimeout(() => {
@@ -50,10 +50,12 @@ export function playback(paint: (view: Display) => void, reduced: boolean) {
     if (ended && performance.now() >= deadline) { stop(); return; }
     // 只切分积压的后缀，按字素分段，避免切断 emoji。突发长文按比例追赶，末尾不逐字播放。
     const units = reduced ? [] : Array.from(segmenter.segment(pending), part => part.segment);
-    const long = displayed.length + pending.length > 200;
-    const count = units.length <= 20 ? units.length : Math.max(10, Math.ceil(units.length / (long ? 3 : 4)));
+    // 每批最多四帧，长文压到三帧。固定剩余帧数可避免每帧只展示余量的三分之一造成拖尾。
+    if (steps === 0) steps = displayed.length + pending.length > 200 ? 3 : 4;
+    const count = units.length <= 20 ? units.length : Math.max(10, Math.ceil(units.length / steps));
     const part = reduced ? pending : units.slice(0, count).join('');
     pending = pending.slice(part.length);
+    steps = pending ? steps - 1 : 0;
     displayed += part;
     if (ended && !pending && (reduced || displayed.length > part.length)) { stop(); return; }
     paint({ ...empty, text: displayed, finishing: ended });
@@ -63,6 +65,8 @@ export function playback(paint: (view: Display) => void, reduced: boolean) {
   function receive(delta: Delta) {
     if (!active || ended || delta.seq !== next || !delta.text) return;
     next++;
+    // 大量新文本抵达时重新分配展示量，避免恰逢上一批末帧时一口气贴出整段。
+    if (delta.text.length > 20 && delta.text.length > pending.length) steps = 0;
     pending += delta.text;
     if (tick === undefined) draw();
   }
@@ -76,9 +80,11 @@ export function playback(paint: (view: Display) => void, reduced: boolean) {
       // 若末帧先于排队的 IPC 片段抵达，改用校验过的全文，仅补齐尚未展示的后缀。
       deadline = performance.now() + 150;
       pending = text.slice(displayed.length);
-      if (tick !== undefined) window.clearTimeout(tick);
+      if (steps < 2 && pending.length > 20) steps = 3;
       later(stop, 150);
-      draw();
+      // 终态与首片可能落在同一事件循环。沿用已经排好的下一帧，避免一次渲染吞掉前两段。
+      if (tick !== undefined && displayed) paint({ ...empty, text: displayed, finishing: true });
+      else draw();
     },
     skip() { if (ended) stop(); },
     dispose,

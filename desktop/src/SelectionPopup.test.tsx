@@ -80,9 +80,9 @@ describe('划词浮窗', () => {
     expect(results).toHaveLength(1);
     click('重试');
     expect(results).toHaveLength(2);
-    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', expect.objectContaining({
+    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', { onProgress:expect.anything(),input:expect.objectContaining({
       id: 1, draft: '编辑稿', mode: 'enhance', retry: true, version: 1,
-    }));
+    })});
     click('取消');
     act(() => results[1].progress('迟到的片段'));
     expect(screen.queryByText('迟到的片段')).toBeNull();
@@ -98,7 +98,7 @@ describe('划词浮窗', () => {
     click('重试');
     await screen.findByLabelText('优化结果');
     expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', {
-      id: 1, mode: 'concise', revision: 2, retry: true, onProgress: expect.anything(),
+      input:{ id: 1, mode: 'concise', revision: 2, retry: true }, onProgress: expect.anything(),
     });
   });
 
@@ -109,7 +109,7 @@ describe('划词浮窗', () => {
     expect(ipc.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['selection_snapshot']);
     click('润色');
     const result = await screen.findByLabelText('优化结果');
-    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', { onProgress: expect.anything(),  id: 1, mode: 'enhance', revision: 1 });
+    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', { onProgress: expect.anything(), input: {  id: 1, mode: 'enhance', revision: 1 } });
     expect(screen.getByText('润色结果')).toBeTruthy();
     expect(screen.getByText('是否保留示例？')).toBeTruthy();
     expect(ipc.invoke.mock.calls.some(([cmd]) => cmd.includes('copy'))).toBe(false);
@@ -125,7 +125,7 @@ describe('划词浮窗', () => {
     click('简洁');
     await screen.findByText('简洁结果');
     expect(await screen.findByText('简洁完成，已复制到剪贴板')).toBeTruthy();
-    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', { onProgress: expect.anything(),  id: 1, mode: 'concise', revision: 3, version:1, draft:'丙' });
+    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', { onProgress: expect.anything(), input: {  id: 1, mode: 'concise', revision: 3, version:1, draft:'丙' } });
   });
 
   it('取消和新划词均不接收旧请求，关闭后不再保留正文', async () => {
@@ -186,12 +186,12 @@ describe('划词浮窗', () => {
     click('重新润色');
     expect((result as HTMLTextAreaElement).readOnly).toBe(true);
     await screen.findByText('复制失败。历史失败');
-    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection',{ onProgress: expect.anything(), id:1,version:1,revision:2,mode:'enhance',draft:response.optimized_text});
+    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection',{ onProgress: expect.anything(), input: { id:1,version:1,revision:2,mode:'enhance',draft:response.optimized_text} });
     fireEvent.change(result,{ target:{value:'丙'} });
     ipc.invoke.mockRejectedValueOnce('网络异常');
     click('重新润色');
     await screen.findByText('网络异常');
-    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection',{ onProgress: expect.anything(), id:1,version:2,revision:3,mode:'enhance',draft:'丙'});
+    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection',{ onProgress: expect.anything(), input: { id:1,version:2,revision:3,mode:'enhance',draft:'丙'} });
     expect(screen.getByDisplayValue('丙')).toBeTruthy();
   });
 
@@ -206,6 +206,6 @@ describe('划词浮窗', () => {
     expect(screen.queryByText(source.text)).toBeNull();
     click('润色');
     await screen.findByLabelText('优化结果');
-    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection',{ onProgress: expect.anything(), id:3,mode:'enhance',revision:1});
+    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection',{ onProgress: expect.anything(), input: { id:3,mode:'enhance',revision:1} });
   });
 });

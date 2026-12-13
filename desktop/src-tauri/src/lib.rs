@@ -1261,11 +1261,13 @@ async fn optimize(
     let pending = request_generation(
         &state,
         &state.requests,
-        ticket,
-        original,
-        mode,
-        state.store.settings()?,
-        retry.unwrap_or(false),
+        GenerationInput {
+            ticket,
+            original,
+            mode,
+            settings: state.store.settings()?,
+            retry: retry.unwrap_or(false),
+        },
         generation::sender(&state.requests.revision, ticket, on_progress),
     )
     .await?;
@@ -1313,17 +1315,29 @@ impl PendingGeneration {
     }
 }
 
-/// 两个窗口共享模型和历史规则，各自持有独立票据，浮窗关闭不会取消工作台的任务。
-async fn request_generation(
-    state: &AppState,
-    requests: &RequestCoordinator,
+/// 请求材料和生效配置随票据一起传递，禁止在收到片段后重新从设置读取。
+struct GenerationInput {
     ticket: u64,
     original: String,
     mode: String,
     settings: Settings,
     retry: bool,
+}
+
+/// 两个窗口共享模型和历史规则，各自持有独立票据，浮窗关闭不会取消工作台的任务。
+async fn request_generation(
+    state: &AppState,
+    requests: &RequestCoordinator,
+    input: GenerationInput,
     progress: impl FnMut(&str),
 ) -> Result<PendingGeneration, String> {
+    let GenerationInput {
+        ticket,
+        original,
+        mode,
+        settings,
+        retry,
+    } = input;
     // 请求排队期间若已被取消，就不再读取凭据或向服务端发送文本。
     let permit = requests.history_permit(ticket)?;
     let provider = settings.provider;

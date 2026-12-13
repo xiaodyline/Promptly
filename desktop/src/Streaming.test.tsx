@@ -51,6 +51,18 @@ describe('正文流与等待反馈', () => {
     expect(paint).toHaveBeenCalledTimes(2);
   });
 
+  it('一批长文在三帧内追平，完成时不再附加第二次播放', () => {
+    const frames: string[] = [];
+    const p = playback(view => frames.push(view.text), false);
+    const text = '只展示一次'.repeat(110);
+    p.receive({ seq: 0, text });
+    vi.advanceTimersByTime(64);
+    expect(frames).toHaveLength(3);
+    expect(frames[2]).toBe(text);
+    p.finish(text);
+    expect(frames[3]).toBe('');
+  });
+
   it('减少动效时立即展示，丢弃重复、乱序和已取消的增量', () => {
     const paint = vi.fn();
     const p = playback(paint, true);
