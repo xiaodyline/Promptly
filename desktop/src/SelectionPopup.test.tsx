@@ -58,7 +58,7 @@ describe('划词浮窗', () => {
 
   it('中断时撤销预览，手动重试只发送失败输入，取消后丢弃迟到的片段', async () => {
     render(<SelectionPopup />);
-    await screen.findByText('润色');
+    await screen.findByText('增强');
     click('简洁');
     const editor = await screen.findByLabelText('优化结果');
     fireEvent.change(editor, { target: { value: '编辑稿' } });
@@ -68,7 +68,7 @@ describe('划词浮窗', () => {
       : new Promise((_resolve, reject) => {
         results.push({ reject, progress: text => args.onProgress.onmessage({ seq:0, text }) });
       }));
-    click('重新润色');
+    click('增强');
     expect(screen.getByDisplayValue('编辑稿')).toBe(editor);
     act(() => results[0].progress('临时片段'));
     expect(screen.getByText('临时片段')).toBeTruthy();
@@ -91,7 +91,7 @@ describe('划词浮窗', () => {
 
   it('首次超时可按原模式重试，不回传原文', async () => {
     render(<SelectionPopup />);
-    await screen.findByText('润色');
+    await screen.findByText('增强');
     ipc.invoke.mockRejectedValueOnce('请求超时，请重试');
     click('简洁');
     await screen.findByText('重试');
@@ -104,13 +104,13 @@ describe('划词浮窗', () => {
 
   it('预览时只读取选区，明确选择模式才生成，编辑后只复制正文', async () => {
     render(<SelectionPopup />);
-    await screen.findByText('润色');
+    await screen.findByText('增强');
     expect(screen.queryByText(source.text)).toBeNull();
     expect(ipc.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['selection_snapshot']);
-    click('润色');
+    click('增强');
     const result = await screen.findByLabelText('优化结果');
     expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', { onProgress: expect.anything(), input: {  id: 1, mode: 'enhance', revision: 1 } });
-    expect(screen.getByText('润色结果')).toBeTruthy();
+    expect(screen.getByText('增强结果')).toBeTruthy();
     expect(screen.getByText('是否保留示例？')).toBeTruthy();
     expect(ipc.invoke.mock.calls.some(([cmd]) => cmd.includes('copy'))).toBe(false);
     fireEvent.change(result, { target: { value: '手动修改' } });
@@ -120,7 +120,7 @@ describe('划词浮窗', () => {
     expect(ipc.invoke).toHaveBeenCalledWith('copy_selection', { id: 1, version:1, edit:1, text: '手动修改' });
     fireEvent.change(result, { target: { value: ' ' } });
     expect(screen.getByRole('button', { name: '复制' }).hasAttribute('disabled')).toBe(true);
-    expect((screen.getByRole('button',{name:'重新润色'}) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button',{name:'增强'}) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(result,{target:{value:'丙'}});
     click('简洁');
     await screen.findByText('简洁结果');
@@ -130,19 +130,19 @@ describe('划词浮窗', () => {
 
   it('取消和新划词均不接收旧请求，关闭后不再保留正文', async () => {
     render(<SelectionPopup />);
-    await screen.findByText('润色');
+    await screen.findByText('增强');
     expect(screen.queryByText(source.text)).toBeNull();
     let resolve!: (result: typeof response) => void;
     const defer = () => ipc.invoke.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     defer();
     click('简洁');
     click('取消');
-    await screen.findByText('润色');
+    await screen.findByText('增强');
     expect(ipc.invoke).toHaveBeenCalledWith('selection_action', { id: 1, action: 'cancel', revision: 2 });
     await act(async () => resolve(response));
     expect(screen.queryByLabelText('优化结果')).toBeNull();
     defer();
-    click('润色');
+    click('增强');
     ipc.invoke.mockResolvedValueOnce({ ...source, id: 2, text: '新选区' });
     await act(refresh);
     await act(async () => resolve(response));
@@ -157,10 +157,10 @@ describe('划词浮窗', () => {
 
   it('保留原文和可用结果，固定、配置入口和错误反馈使用当前选区编号', async () => {
     render(<SelectionPopup />);
-    await screen.findByText('润色');
+    await screen.findByText('增强');
     expect(screen.queryByText(source.text)).toBeNull();
     ipc.invoke.mockRejectedValueOnce('请先配置 OpenAI API Key');
-    click('润色');
+    click('增强');
     await screen.findByText('请先配置 OpenAI API Key');
     expect(screen.queryByText(source.text)).toBeNull();
     click('简洁');
@@ -176,20 +176,20 @@ describe('划词浮窗', () => {
     expect(ipc.invoke).toHaveBeenCalledWith('selection_action', { id: 1, action: 'settings' });
   });
 
-  it('未编辑时继续润色结果，编辑后只发新稿，失败保留正文', async () => {
+  it('未编辑时继续增强结果，编辑后只发新稿，失败保留正文', async () => {
     render(<SelectionPopup />);
-    await screen.findByText('润色');
-    click('润色');
+    await screen.findByText('增强');
+    click('增强');
     const result = await screen.findByLabelText('优化结果');
-    expect(await screen.findByText('润色完成，已复制到剪贴板')).toBeTruthy();
+    expect(await screen.findByText('增强完成，已复制到剪贴板')).toBeTruthy();
     ipc.invoke.mockResolvedValueOnce({...response, copied:false,copy_warning:'复制失败',history_warning:'历史失败'});
-    click('重新润色');
+    click('增强');
     expect((result as HTMLTextAreaElement).readOnly).toBe(true);
     await screen.findByText('复制失败。历史失败');
     expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection',{ onProgress: expect.anything(), input: { id:1,version:1,revision:2,mode:'enhance',draft:response.optimized_text} });
     fireEvent.change(result,{ target:{value:'丙'} });
     ipc.invoke.mockRejectedValueOnce('网络异常');
-    click('重新润色');
+    click('增强');
     await screen.findByText('网络异常');
     expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection',{ onProgress: expect.anything(), input: { id:1,version:2,revision:3,mode:'enhance',draft:'丙'} });
     expect(screen.getByDisplayValue('丙')).toBeTruthy();
@@ -204,7 +204,7 @@ describe('划词浮窗', () => {
     await act(refresh);
     await act(async () => resolve(source));
     expect(screen.queryByText(source.text)).toBeNull();
-    click('润色');
+    click('增强');
     await screen.findByLabelText('优化结果');
     expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection',{ onProgress: expect.anything(), input: { id:3,mode:'enhance',revision:1} });
   });

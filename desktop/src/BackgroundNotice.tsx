@@ -26,7 +26,7 @@ export function BackgroundNotice() {
     if (status) void invoke('show_notice', { id: status.id, revision: status.revision }).catch(() => {});
   }, [status]);
   if (!status) return null;
-  const mode = status.concise ? '简洁' : '润色';
+  const mode = status.concise ? '简洁' : '增强';
   const ok = status.copied && !status.history_warning;
   const text = status.failed ? mode + '失败' : mode + (status.copied ? '完成，已复制到剪贴板' : '完成，未自动复制');
   return <div role="status" className={'background-notice' + (ok ? '' : ' warning')}>

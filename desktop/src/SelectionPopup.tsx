@@ -3,7 +3,7 @@ import { StreamPreview, canRetry, useStreaming } from './Streaming';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { message, type Feedback, type Mode, type Result } from './domain';
+import { modeLabel, message, type Feedback, type Mode, type Result } from './domain';
 import { Icon } from './Icon';
 import './styles/selection.css';
 
@@ -15,7 +15,6 @@ type Selection = {
 };
 type Action = 'pin' | 'unpin' | 'dismiss' | 'settings' | 'cancel';
 type Delivery = Result & { copied: boolean; copy_warning?: string };
-const modeLabel = (mode: Mode) => mode === 'enhance' ? '润色' : '简洁';
 type Task = Mode | 'copy' | 'cancel';
 
 function delivered(value: Delivery, mode: Mode): Feedback {
@@ -225,7 +224,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
       {compact ? <div className="compact-actions">
         <img src="/promptly.svg" width="22" height="22" alt="" />
         <button className="quick" onClick={() => void run('concise')}><Icon name="concise" size={16} />简洁</button>
-        <button className="primary" onClick={() => void run('enhance')}><Icon name="enhance" size={16} />润色</button>
+        <button className="primary" onClick={() => void run('enhance')}><Icon name="enhance" size={16} />{modeLabel('enhance')}</button>
         {failed && <button className="retry-stream" onClick={() => void run(failed, true)}>重试</button>}
         {buttons}
       </div> : <header className="popup-header">
@@ -270,7 +269,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
           {(['concise','enhance'] as const).map(mode =>
             <button key={mode} className="popup-retry" title="使用当前正文继续改写"
               disabled={!!task || !result?.optimized_text.trim()} onClick={() => void run(mode)}>
-              <Icon name={mode} size={16} />{mode === 'enhance' ? '重新润色' : '简洁'}
+              <Icon name={mode} size={16} />{modeLabel(mode)}
             </button>)}
           {result && <button className={copied ? 'secondary popup-copy copied' : 'primary popup-copy'} title={copied ? '再次复制当前正文' : '复制当前正文'}
             onClick={() => void run('copy')} disabled={!!task || !result.optimized_text.trim()}>

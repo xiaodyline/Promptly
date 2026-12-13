@@ -59,7 +59,7 @@ export function SettingsView({ state, ask }: { state: SettingsState; ask: Ask })
     <div className="settings-side">
       <section className="panel popup-setting">
         <div>
-          <h2><Icon name="selection" />划词浮窗<Help label="划词说明">拖选或双击选词后显示操作栏，点击简洁或润色才发送到生效的提供商。</Help></h2>
+          <h2><Icon name="selection" />划词浮窗<Help label="划词说明">拖选或双击选词后显示操作栏，点击简洁或增强才发送到生效的提供商。</Help></h2>
           <button role="switch" aria-label="划词后自动显示浮窗"
             aria-checked={!!saved?.popup_enabled} disabled={unavailable}
             onClick={() => void state.setPopupEnabled(!saved?.popup_enabled)}>
@@ -73,7 +73,7 @@ export function SettingsView({ state, ask }: { state: SettingsState; ask: Ask })
           onPointerUp={e => state.adjustOpacity(+e.currentTarget.value, true)}
           onKeyUp={e => state.adjustOpacity(+e.currentTarget.value, true)}
           onBlur={e => { if (+e.target.value !== saved?.opacity) state.adjustOpacity(+e.target.value, true); }} />
-        <div className="opacity-preview" aria-hidden="true"><span style={{ background: 'rgb(255 255 255 / ' + state.opacity + '%)' }}>简洁　 ·　 润色</span></div>
+        <div className="opacity-preview" aria-hidden="true"><span style={{ background: 'rgb(255 255 255 / ' + state.opacity + '%)' }}>简洁　 ·　 增强</span></div>
         {state.popupError && <p className="field-error">{state.popupError}
           <button className="text-button" disabled={unavailable} onClick={() => void state.setPopupEnabled(true)}>重试</button>
         </p>}
