@@ -1,51 +1,62 @@
 # Promptly
 
-Promptly 是 Windows 桌面提示词编辑器。它调用你选择的 OpenAI 或 DeepSeek 将原文精简或增强，保留原文和可编辑结果供你比对，最后由你粘贴到目标窗口。
+[English](README_EN.md) · [Windows 下载](https://github.com/xiaodyline/Promptly/releases) · [更新记录](CHANGELOG.md)
 
-默认的「增强」会梳理任务依赖，按原文约束补充必要核验。「简洁」只纠错、去重和调整语序。两种模式每次只请求一次，待确认项单独显示。
+Promptly 是一个 Windows 桌面提示词编辑器。把想说的话写下来，发送给 AI 前，先纠正错别字，删掉多余的口头话。
 
-工作台的「增强」与浮窗的「润色」使用同一套改写规则。下方截图使用合成数据。
+## 为什么做 Promptly
 
-![Promptly 0.3.0 工作台，左栏为原始需求，右栏为可编辑结果和待确认项](desktop/evaluation/streamline-ui/1060-copied.png)
+和 Agent 对话时，我经常想到哪儿写到哪儿。打得快会漏字、打错字，有时一句话来回说了好几遍。发出去以后，原来的消息和后面补充的解释都会留在上下文里。
 
-## 第一次使用
+我想在发送前先看一眼整理后的文字。像“刚才那个”这样的指代，只要前文已经说清楚，就没必要每次都从头解释。
 
-1. 在「设置」中选择提供商并保存对应的 API Key，选择模型和思考等级后点「保存设置」。默认使用 OpenAI 的 gpt-6-luna 和中档思考。切换到 DeepSeek 后默认使用 deepseek-flash，两家的密钥分开保存。
-2. 在「工作台」输入原文，选择「简洁」或「增强」，按 `Ctrl+Enter` 优化。检查正文和待确认项，按需要编辑。
-3. 看到「已复制」后回到目标应用粘贴。剪贴板有变化或不支持自动复制时，使用工作台的复制按钮。
+## 改写效果
 
-本地历史默认关闭。开启后，只有从发起优化到保存全程都允许记录的请求才会写入。历史保存在未加密的本地数据库，API Key 单独保存在 Windows 凭据管理器。
+下面是两个项目测试用例，都使用「简洁」模式。正文和待确认项保留模型原始输出。
 
-## 在其他应用里划词
+| 场景 | 输入 | 改写后 |
+| --- | --- | --- |
+| 纠正错字 | 把这个界面的安扭改成蓝色，不要动其他样式。 | 把这个界面的按钮改成蓝色，其他样式保持不变。 |
+| 精简口语 | 麻烦帮我看一下，能不能请你检查一下这个配置文件有没有问题，主要是检查一下配置。 | 请检查这个配置文件是否存在问题，重点检查配置内容。 |
 
-打开「[设置](desktop/evaluation/streamline-ui/1060-settings.png) → 划词浮窗」。开关默认关闭，切换后立即生效，重启后保留。背景默认 95% 不透明，拖动滑块可实时预览。工作台底部的划词状态也能直接进入设置。
+第一条另有待确认项「是要将界面中的所有按钮改成蓝色，还是只改某个按钮？」第二条没有追问。待确认项单独显示，复制时只取正文。
 
-1. 用鼠标拖选文字或双击选词，松手后在鼠标旁显示操作栏，原文保持隐藏。主窗口可以留在托盘里。
-2. 点击「简洁」或「润色」才会发送选区。生成成功后自动复制正文，剪贴板已变化或状态不明时，请点「复制」。编辑后点「重新润色」继续改写当前正文。
-3. 生成时可直接切回目标应用。浮窗会隐藏并继续处理，完成后只显示状态。若提示未复制，从托盘「查看划词任务」找回正文。也可以在托盘取消进行中的任务。
-4. 空闲时点击外部会关闭浮窗。点图钉可以跨窗口固定。点击关闭或在浮窗按 `Esc` 将终止在途任务。点齿轮可回到设置关闭自动弹出。
+**单次成本**　2026-12-13 使用 gpt-6-luna 中档思考实测，两次请求按标准价平均约 **US$0.000165/次**。[查看用量与计算过程](docs/examples.md)
 
-工作台和浮窗都支持流式预览。预览中的片段无法复制。断流或超时可点「重试」，沿用本轮输入和模式。
+![工作台左侧输入原文，右侧预览并编辑结果](desktop/evaluation/desktop-experience/1060-workspace.png)
 
-![划词后的紧凑操作栏](desktop/evaluation/streamline-ui/400-preview.png)
-![润色后的可编辑正文和待确认项，使用示例数据](desktop/evaluation/streamline-ui/400-popup-result.png)
+## 开始使用
 
-划词只使用 Windows UI Automation 能读取的选区，遇到已识别的密码框、空选区或不支持的应用会静默跳过。显示操作栏不会读写剪贴板或保存历史。
+### 下载免安装版
 
-全局快捷键仍可单独使用。先选中并复制目标文本，再按默认快捷键 `Ctrl+Alt+Shift+P`。快捷键会优先读取选区，失败时可能直接发送剪贴板中的旧文本。取消会停止本地等待，已经发送的内容无法撤回。
+1. 打开 [Releases](https://github.com/xiaodyline/Promptly/releases)，选择 `Promptly-vX.Y.Z-windows-x64.zip`。GitHub 自动生成的 Source code 是源码。首版验收通过后才会提供程序包。
+2. 对照 `SHA256SUMS.txt` 核验 ZIP，解压后打开 `Promptly.exe`。程序未签名，需要 Windows x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
+3. 更新时先从托盘退出，再解压新版。配置和历史保存在当前 Windows 账户的应用数据目录，换目录无需搬迁。
 
-## 开发与验证
+### 本地编译
 
-在 Windows x64 上准备 Node.js、Rust MSVC、Visual Studio C++ 构建工具和 WebView2 后，从仓库根目录启动。
+准备 Git、Node.js 24、Rust stable MSVC、Visual Studio C++ 构建工具和 WebView2，在 PowerShell 中运行以下命令。
 
 ```powershell
-Set-Location desktop
+git clone https://github.com/xiaodyline/Promptly.git
+Set-Location Promptly/desktop
 npm ci
-npm run tauri dev
+npm run tauri build -- --no-bundle
+.\src-tauri\target\release\promptly.exe
 ```
 
-- [开发、打包和数据说明](desktop/README.md)列出复现命令、IPC 边界和 Windows 隔离测试。
-- [本次界面与划词交付验收](desktop/evaluation/streamline-ui/README.md)列出截图、自动化检查和真实调用覆盖范围。
-- [0.3.0 划词浮窗验证](desktop/evaluation/selection-popup-0.3.0.md)记录选区读取、双窗口交互、重启和剪贴板测试。
-- [0.2.0 审查与验收记录](desktop/evaluation/workspace-0.2.0.md)记录问题、改动和验证范围。
-- [OpenSpec 规格](openspec/specs/)按文本采集、提示词优化、结果交付和本地工作区划分。在仓库根目录运行 `openspec validate --all --strict` 检查规格。
+### 第一次优化
+
+1. 打开「设置」，选择 OpenAI 或 DeepSeek，填写自己的 API Key 并点击「保存 Key」。选择模型和思考等级，点击「保存设置」。
+2. 在工作台选择「简洁」进行纠错、去重，或用「增强」整理任务顺序和约束。输入原文后按 `Ctrl+Enter`。对照原文检查结果，编辑后可再次复制。
+3. 切回目标应用粘贴。若剪贴板已变化，请手动点「复制」。
+
+也可以在设置中开启[划词浮窗](desktop/evaluation/desktop-experience/1060-popup-enabled.png)。在支持读取选区的应用中选中文字，点击「简洁」或「增强」才发送。切走后可从托盘找回结果。自动复制可以单独关闭。
+
+## 隐私与费用
+
+优化时，原文会发送给所选模型服务商，由你的 API 账户付费。每次优化、重试或主动测试连接都会单独发出请求。使用默认快捷键 `Ctrl+Alt+Shift+P` 时，读取选区失败可能发送剪贴板中的旧文本，请先确认内容。
+
+两家密钥分别保存在 Windows 凭据管理器。本地历史默认关闭，开启后存入未加密的本地数据库。解压目录中不保存密钥或历史。
+
+[开发与验证](desktop/README.md) · [发布手册](docs/release.md) · [MIT 许可](LICENSE)

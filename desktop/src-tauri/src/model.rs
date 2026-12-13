@@ -1,4 +1,6 @@
 mod preview;
+#[cfg(test)]
+mod readme_eval;
 mod stream;
 
 use serde::{Deserialize, Serialize};

@@ -1,0 +1,22 @@
+name: Windows 离线验证
+description: 检查版本、发行脚本、桌面布局与 Rust 测试
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      with:
+        node-version: 24
+        package-manager-cache: false
+    - shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        rustup default stable-msvc
+        rustup component add rustfmt
+        python -X utf8 -m unittest discover tools/release
+        Set-Location desktop
+        npm ci
+        npm run check
+        npm test
+        npm run test:layout
+        cargo fmt --manifest-path src-tauri/Cargo.toml --check
+        cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets

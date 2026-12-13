@@ -4,6 +4,22 @@ Promptly 使用 React、TypeScript、Tauri 2 和 Rust。0.4.0 提供流式预览
 
 ## 运行和构建
 
+### 生成免安装 ZIP
+
+在干净的 Windows x64 检出目录中准备下述开发依赖、Python 3.12 和 PowerShell 7。在仓库根目录运行以下命令，输出目录每次必须为空。
+
+```powershell
+Set-Location desktop
+npm ci
+npm run tauri build -- --no-bundle
+Set-Location ..
+python tools/release/package_zip.py tools/release/out
+```
+
+脚本校验程序版本、架构、许可和解压前后的摘要。公开下载使用 ZIP，后面的 NSIS 命令仅用于旧流程验证。见[发布说明](../docs/release.md)。
+
+### 开发与测试
+
 需要 Windows x64、Microsoft Edge WebView2 Runtime、Rust stable MSVC、Visual Studio C++ 构建组件、Node.js 和 npm。下列命令从 `desktop` 目录运行，先确保 Cargo 已在当前进程的 `PATH` 中。本次使用 Node.js 24.14.1、npm 11.11.0 和 Cargo 1.100.1。
 
 | 目的 | 命令 |

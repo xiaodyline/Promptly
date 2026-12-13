@@ -1,0 +1,9 @@
+# 本机生成的候选交接包和私有配置不进入公开仓库。
+/candidate/
+.env
+.env.*
+!.env.example
+*.sqlite3*
+*.pfx
+*.pem
+*.key

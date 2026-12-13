@@ -227,7 +227,10 @@ export function SettingsView({ state, ask, page, onPage }: { state: SettingsStat
     {page==='about' && <section className="settings">
       <h2><img src="/promptly.svg" width="32" alt=""/>Promptly {version}</h2>
       <p>在 Windows 上整理需求、优化提示词并复制到常用应用。</p>
-      <details><summary>开源组件许可</summary><p>React、Vite 使用 MIT 许可。Tauri 使用 MIT 或 Apache-2.0 双许可。</p></details>
+      <details><summary>开源组件许可</summary>
+        <p>Promptly 使用 MIT 许可，© 2026 xiaodyline。完整条款见压缩包内的 LICENSE。</p>
+        <p>React、Vite 使用 MIT 许可。Tauri 使用 MIT 或 Apache-2.0 双许可。</p>
+      </details>
       <button className="text-button" onClick={()=>onPage('privacy')}>查看隐私说明</button>
     </section>}
   </div>;

@@ -1,0 +1,90 @@
+name: Release Promptly
+on:
+  # 首次推送发行摘要时只生成验收包，禁止推送事件直接发布。
+  push:
+    branches: [main]
+    paths: [docs/first-release.md]
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        options: [preview, publish, promote]
+        default: preview
+        description: 试运行、直接发布后续版本、发布已验收候选
+      bump:
+        type: choice
+        options: [minor, patch, major, current]
+        default: minor
+        description: 升版方式（promote 忽略）
+      run:
+        description: promote 原运行 ID
+        type: string
+      sha:
+        description: promote 验收 ZIP 的 SHA-256（小写）
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: promptly-release
+  cancel-in-progress: false
+env:
+  PYTHONUTF8: '1'
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+jobs:
+  candidate:
+    if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch' && inputs.operation != 'promote'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 生成本地版本提交
+        env:
+          BUMP: ${{ inputs.bump || 'minor' }}
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/release/publish.py prepare
+      - uses: ./.github/actions/check
+      - working-directory: desktop
+        run: npm run tauri build -- --no-bundle
+      - run: python tools/release/publish.py pack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: candidate-${{ github.run_attempt }}
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: candidate
+    if: >-
+      always() && !cancelled() && github.event_name == 'workflow_dispatch' &&
+      github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch' &&
+      ((inputs.operation == 'publish' && needs.candidate.result == 'success') ||
+       (inputs.operation == 'promote' && inputs.run != '' && inputs.sha != ''))
+    runs-on: windows-2025
+    permissions:
+      contents: write
+      actions: read
+    env:
+      SOURCE_RUN: ${{ inputs.operation == 'promote' && inputs.run || github.run_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:SOURCE_RUN -notmatch '^[0-9]+$') { throw '运行 ID 无效' }
+          $attempt = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SOURCE_RUN" --jq .run_attempt
+          "attempt=$attempt" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: candidate-${{ steps.source.outputs.attempt }}
+          path: candidate
+          run-id: ${{ env.SOURCE_RUN }}
+          github-token: ${{ github.token }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ACCEPTED_SHA: ${{ inputs.sha }}
+        run: python tools/release/publish.py publish

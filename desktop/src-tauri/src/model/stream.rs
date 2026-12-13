@@ -109,6 +109,9 @@ impl Decoder {
                 }
                 "response.completed" => {
                     let final_response = &event["response"];
+                    // 仅显式实测任务读取计数，不向应用事件或历史写入服务端响应。
+                    #[cfg(test)]
+                    super::readme_eval::capture(&final_response["usage"]);
                     if let Some((i, j)) = self.part {
                         let item = &final_response["output"][i as usize];
                         if item["type"] != "message"
