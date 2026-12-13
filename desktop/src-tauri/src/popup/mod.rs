@@ -167,6 +167,9 @@ impl Selection {
 
 #[derive(Default)]
 struct Session {
+    // 只在成功关闭时更新代次，防止重新开启后补写旧任务。
+    copy_disabled: bool,
+    copy_epoch: u64,
     // 再次开启时旧观察循环即使还没醒来，也不能恢复采集。
     watcher: u64,
     enabled: bool,
@@ -177,6 +180,20 @@ struct Session {
 }
 
 impl Session {
+    /// 关闭、重开与派发共用会话锁，存储失败时保持旧状态。
+    fn set_auto_copy(&mut self, store: &crate::store::Store, enabled: bool) -> Result<(), String> {
+        store.save_popup_auto_copy(enabled)?;
+        self.copy_disabled = !enabled;
+        if !enabled {
+            self.copy_epoch = self.copy_epoch.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn copy_permit(&self) -> Option<u64> {
+        (!self.copy_disabled).then_some(self.copy_epoch)
+    }
+
     /// 普通失焦仅关闭空闲的可见卡片。在途请求和已经隐藏的结果保留到主动替换。
     fn blur(&mut self, id: u64) -> Result<bool, String> {
         let selection = self.current(id)?;
@@ -252,6 +269,7 @@ impl Popup {
         id: u64,
         revision: u64,
         ticket: u64,
+        permit: Option<u64>,
     ) -> Result<MutexGuard<'_, Session>, String> {
         let mut session = self.lock()?;
         session
@@ -259,6 +277,9 @@ impl Popup {
             .check_round(revision, Phase::Committing)?;
         if !self.requests.revision.is_current(ticket)? {
             return Err(EXPIRED.into());
+        }
+        if permit.is_none() || session.copy_permit() != permit {
+            return Err("自动复制已关闭，请手动复制".into());
         }
         Ok(session)
     }
@@ -300,9 +321,12 @@ impl Popup {
 }
 
 /// 仅在已开启时创建隐藏窗口，避免默认启动就占用第二个 WebView。
-pub(super) fn setup(app: &AppHandle, enabled: bool, testing: bool) {
+pub(super) fn setup(app: &AppHandle, enabled: bool, auto_copy: bool, testing: bool) {
     app.manage(Popup {
-        session: Mutex::default(),
+        session: Mutex::new(Session {
+            copy_disabled: !auto_copy,
+            ..Default::default()
+        }),
         requests: RequestCoordinator::default(),
         update: tokio::sync::Mutex::new(()),
         testing,
@@ -358,6 +382,17 @@ fn apply_enabled(app: &AppHandle, popup: &Popup, enabled: bool) -> Result<(), St
         hide_empty(app);
     }
     Ok(())
+}
+
+/// 只允许主窗口修改偏好，操作完成后才向设置页报告生效值。
+#[tauri::command]
+pub(super) fn set_popup_auto_copy(
+    state: State<'_, AppState>,
+    popup: State<'_, Popup>,
+    enabled: bool,
+) -> Result<bool, String> {
+    popup.lock()?.set_auto_copy(&state.store, enabled)?;
+    Ok(enabled)
 }
 
 /// 开启前确保窗口可用，只有数据库提交成功后才改变运行状态。
@@ -655,7 +690,7 @@ pub(super) async fn optimize_selection(
     } else {
         crate::capture::clipboard_sequence()
     };
-    let (ticket, original) = {
+    let (ticket, original, permit) = {
         let mut session = popup.lock()?;
         let selection = session.current(id)?;
         let input = selection.begin(revision, &mode, version, draft)?;
@@ -666,7 +701,7 @@ pub(super) async fn optimize_selection(
                 return Err(error);
             }
         };
-        (ticket, input)
+        (ticket, input, session.copy_permit())
     };
     let outcome = async {
         let settings = state.store.settings()?;
@@ -720,7 +755,7 @@ pub(super) async fn optimize_selection(
             }
             // 新选区可在写库期间取代旧轮次。派发前再次核对，真正写入仍需系统锁内匹配。
             let (copied, copy_warning) = match baseline.deliver(&result.optimized_text, || {
-                popup.dispatch_guard(id, revision, ticket)
+                popup.dispatch_guard(id, revision, ticket, permit)
             }) {
                 Ok(true) => (true, None),
                 Ok(false) => (false, Some("剪贴板已变化或无法确认，请手动复制".into())),
@@ -849,6 +884,26 @@ mod tests {
     }
 
     #[test]
+    fn copy_permit_survives_failed_save_but_not_off_on() {
+        let mut s = Session::default();
+        let store =
+            crate::store::Store(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let old = s.copy_permit();
+        assert!(s.set_auto_copy(&store, false).is_err());
+        assert_eq!(old, s.copy_permit());
+        store
+            .0
+            .lock()
+            .unwrap()
+            .execute_batch("CREATE TABLE settings(name TEXT PRIMARY KEY,value TEXT)")
+            .unwrap();
+        s.set_auto_copy(&store, false).unwrap();
+        assert_eq!(s.copy_permit(), None);
+        s.set_auto_copy(&store, true).unwrap();
+        assert_ne!(old, s.copy_permit());
+    }
+
+    #[test]
     fn replacing_committed_round_before_dispatch_skips_the_old_write() {
         use std::sync::Barrier;
         let popup = Popup {
@@ -875,7 +930,7 @@ mod tests {
             let worker = scope.spawn(|| {
                 committed.wait();
                 replaced.wait();
-                assert!(popup.dispatch_guard(0, 1, ticket).is_err());
+                assert!(popup.dispatch_guard(0, 1, ticket, Some(0)).is_err());
             });
             committed.wait();
             {
@@ -1036,6 +1091,7 @@ mod tests {
             "copy_result",
             "optimize",
             "set_popup_enabled",
+            "set_popup_auto_copy",
         ] {
             assert!(!allows(LABEL, cmd));
             assert!(allows("main", cmd));

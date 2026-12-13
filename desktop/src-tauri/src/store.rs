@@ -18,6 +18,7 @@ pub struct Settings {
     pub history_enabled: bool,
     pub shortcut: String,
     pub popup_enabled: bool,
+    pub popup_auto_copy: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -149,6 +150,7 @@ impl Store {
             history_enabled: get("history_enabled")?.as_deref() == Some("true"),
             shortcut: get("shortcut")?.unwrap_or_else(|| "Ctrl+Alt+Shift+P".into()),
             // 新安装、旧版升级及未知配置都需用户主动开启，才会观察划词手势。
+            popup_auto_copy: get("popup_auto_copy")?.is_none_or(|v| v == "true"),
             popup_enabled: get("popup_enabled")?.as_deref() == Some("true"),
         })
     }
@@ -210,6 +212,19 @@ impl Store {
                 [value.to_string()],
             )
             .map_err(|_| "无法保存不透明度")?;
+        Ok(())
+    }
+
+    /// 独立写入浮窗复制偏好，不能连带提交工作台或模型配置。
+    pub fn save_popup_auto_copy(&self, enabled: bool) -> Result<(), String> {
+        self.0
+            .lock()
+            .map_err(|_| "设置暂时不可用")?
+            .execute(
+                "INSERT OR REPLACE INTO settings(name,value) VALUES('popup_auto_copy',?1)",
+                [if enabled { "true" } else { "false" }],
+            )
+            .map_err(|_| "无法保存浮窗复制设置")?;
         Ok(())
     }
 
@@ -500,6 +515,8 @@ mod tests {
     fn popup_is_opt_in_and_independent_of_other_settings_after_restart() {
         let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
         store.save_user_settings("已保存模型", true).unwrap();
+        assert!(store.settings().unwrap().popup_auto_copy);
+        store.save_popup_auto_copy(false).unwrap();
         assert!(!store.settings().unwrap().popup_enabled);
         store.save_popup_enabled(true).unwrap();
         let reopened = Store::from_connection(store.0.into_inner().unwrap()).unwrap();
@@ -509,6 +526,9 @@ mod tests {
         reopened.save_user_settings("新模型", false).unwrap();
         reopened.save_shortcut("Ctrl+F24").unwrap();
         assert!(reopened.settings().unwrap().popup_enabled);
+        assert!(!reopened.settings().unwrap().popup_auto_copy);
+        reopened.save_popup_auto_copy(true).unwrap();
+        assert!(reopened.settings().unwrap().popup_auto_copy);
         reopened.save_popup_enabled(false).unwrap();
         assert!(!reopened.settings().unwrap().popup_enabled);
     }

@@ -1623,7 +1623,12 @@ pub fn run() {
                 shortcut_error: Mutex::new(None),
                 shortcut_update: Mutex::new(()),
             });
-            popup::setup(app.handle(), settings.popup_enabled, testing);
+            popup::setup(
+                app.handle(),
+                settings.popup_enabled,
+                settings.popup_auto_copy,
+                testing,
+            );
             #[cfg(all(debug_assertions, feature = "private-desktop-test"))]
             if testing {
                 // 只在已校验的隔离窗口使用固定原文；不读取系统剪贴板或前台窗口。
@@ -1709,6 +1714,7 @@ pub fn run() {
         .invoke_handler(app_command_handler![
             save_shortcut,
             popup::set_popup_enabled,
+            popup::set_popup_auto_copy,
             popup::popup_opacity,
             popup::selection_snapshot,
             popup::fit_selection,
