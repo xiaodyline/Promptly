@@ -94,19 +94,7 @@ pub fn worker_main() -> bool {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
-        // Edge 冷启动时首次请求可能只激活辅助功能树。仅在接口暂不可用时重试一次，
-        // 新一轮仍需完整通过焦点、控件归属、鼠标位置和密码检查。
-        let first = inspect(hwnd, true, Some(point));
-        if first
-            .as_ref()
-            .is_ok_and(|value| value.status == "unsupported")
-            && foreground_window() == hwnd
-        {
-            thread::sleep(Duration::from_millis(180));
-            inspect(hwnd, true, Some(point))
-        } else {
-            first
-        }
+        stable_selection(|| inspect(hwnd, true, Some(point)), thread::sleep)
     } else {
         inspect(hwnd, selection, None)
     }
@@ -119,6 +107,46 @@ pub fn worker_main() -> bool {
         println!("{json}");
     }
     true
+}
+
+/// 松手后在同一隔离进程内复核。只在选区和控件连续一致时发布，避免读到上次选区。
+fn stable_selection(
+    mut inspect_once: impl FnMut() -> windows::core::Result<WorkerResult>,
+    mut wait: impl FnMut(Duration),
+) -> windows::core::Result<WorkerResult> {
+    let mut previous = inspect_once()?;
+    // Edge 冷启动可能只激活辅助功能树。仅接口未就绪时保留一次较长重试。
+    if previous.status == "unsupported" {
+        wait(Duration::from_millis(180));
+        let next = inspect_once()?;
+        if previous.identity != next.identity {
+            return Ok(unavailable());
+        }
+        previous = next;
+    }
+    for delay in [12, 24] {
+        if !matches!(previous.status.as_str(), "selected" | "empty") {
+            return Ok(previous);
+        }
+        wait(Duration::from_millis(delay));
+        let next = inspect_once()?;
+        if previous.identity.is_empty() || previous.identity != next.identity {
+            return Ok(unavailable());
+        }
+        if previous.status == next.status && previous.text == next.text {
+            return Ok(next);
+        }
+        previous = next;
+    }
+    Ok(unavailable())
+}
+
+fn unavailable() -> WorkerResult {
+    WorkerResult {
+        status: "unavailable".into(),
+        identity: vec![],
+        text: None,
+    }
 }
 
 // 采集流程与系统调用分开，便于在不访问用户剪贴板的情况下验证失败和竞态分支。
@@ -317,6 +345,10 @@ fn run_worker_until(
     timeout: Duration,
     canceled: &impl Fn() -> bool,
 ) -> Option<WorkerResult> {
+    if canceled() {
+        return None;
+    }
+    let started = Instant::now();
     let exe = std::env::current_exe().ok()?;
     let mut worker = Command::new(exe);
     worker.args([WORKER_ARG, &hwnd.to_string(), mode]);
@@ -339,18 +371,17 @@ fn run_worker_until(
             .read_to_end(&mut result);
         result
     });
-    let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 let bytes = reader.join().ok()?;
-                if !status.success() {
+                if !status.success() || started.elapsed() >= timeout || canceled() {
                     return None;
                 }
                 return serde_json::from_slice(&bytes).ok();
             }
             Ok(None) if started.elapsed() < timeout && !canceled() => {
-                thread::sleep(Duration::from_millis(20))
+                thread::sleep(Duration::from_millis(if mode == "popup" { 4 } else { 20 }))
             }
             _ => {
                 let _ = child.kill();
@@ -606,6 +637,36 @@ mod tests {
             identity: identity.to_vec(),
             text: None,
         }
+    }
+
+    #[test]
+    fn popup_only_returns_two_stable_samples_of_the_same_control() {
+        let probe = |samples: &[(&str, i32, &str)]| {
+            let mut iter = samples.iter();
+            let mut delays = vec![];
+            let result = stable_selection(
+                || {
+                    let &(status, id, text) = iter.next().expect("不应继续读取");
+                    let mut value = target(status, &[id]);
+                    value.text = (!text.is_empty()).then(|| text.to_string());
+                    Ok(value)
+                },
+                |duration| delays.push(duration.as_millis()),
+            )
+            .unwrap();
+            (verified_text(result), delays)
+        };
+        let a = ("selected", 1, "甲");
+        let b = ("selected", 1, "乙");
+        assert_eq!(probe(&[a, a]), (Some("甲".into()), vec![12]));
+        assert_eq!(probe(&[a, b, b]).0.as_deref(), Some("乙"));
+        assert_eq!(probe(&[("empty", 1, ""), b, b]).0.as_deref(), Some("乙"));
+        assert_eq!(probe(&[("unsupported", 1, ""), a, a]).1, [180, 12]);
+        assert_eq!(probe(&[("protected", 1, "")]), (None, vec![]));
+        assert!(probe(&[a, b, a]).0.is_none());
+        assert!(probe(&[a, ("selected", 2, "甲")]).0.is_none());
+        assert!(probe(&[a, ("protected", 1, "")]).0.is_none());
+        assert!(run_worker_until(0, "popup", None, Duration::ZERO, &|| true).is_none());
     }
 
     #[test]

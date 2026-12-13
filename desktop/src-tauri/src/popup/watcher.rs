@@ -76,24 +76,18 @@ fn pressed(button: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(button.0.into()) < 0 }
 }
 
-/// 给目标控件留出完成选区更新的时间。探针在阻塞线程中运行，观察循环仍能取消旧任务。
+/// 松手立即启动独立探针，由探针复核选区稳定性。观察循环仍能撤销过期读取。
 fn schedule(app: AppHandle, id: u64, anchor: Anchor) {
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(90)).await;
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            let popup = app.state::<Popup>();
-            let canceled = || {
-                !popup
-                    .lock()
-                    .is_ok_and(|session| session.enabled && session.version == id)
-            };
-            if let Some(text) =
-                capture::popup_selection(anchor.hwnd, (anchor.x, anchor.y), canceled)
-            {
-                publish(&app, id, anchor, text);
-            }
-        })
-        .await;
+    tauri::async_runtime::spawn_blocking(move || {
+        let popup = app.state::<Popup>();
+        let canceled = || {
+            !popup
+                .lock()
+                .is_ok_and(|session| session.enabled && session.version == id)
+        };
+        if let Some(text) = capture::popup_selection(anchor.hwnd, (anchor.x, anchor.y), canceled) {
+            publish(&app, id, anchor, text);
+        }
     });
 }
 
