@@ -40,7 +40,9 @@ def verify(path, version, original=None):
     with ZipFile(path) as archive, tempfile.TemporaryDirectory(prefix="核验 程序 ") as tmp:
         require(sorted(archive.namelist()) == [LICENSE, EXE], "压缩包清单不符")
         require(all(0 < item.file_size < 256*1024**2 for item in archive.infolist()), "条目大小异常")
-        require(archive.read(LICENSE) == Path("LICENSE").read_bytes(), "许可内容不符")
+        # Git 检出时可能将 LF 转为 CRLF。仅比较许可文本时统一换行，包与 EXE 仍逐字节校验。
+        expected = Path("LICENSE").read_bytes().replace(b"\r\n", b"\n")
+        require(archive.read(LICENSE).replace(b"\r\n", b"\n") == expected, "许可内容不符")
         program = Path(tmp, "Promptly.exe")
         program.write_bytes(archive.read(EXE))
         if original:
