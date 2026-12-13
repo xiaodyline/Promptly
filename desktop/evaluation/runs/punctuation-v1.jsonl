@@ -1,0 +1,14 @@
+{"case_count":3,"cases_sha256":"6ed10e5e804f09d17475c149114261b87119b29e690bf0f83ca3368ae3c458c7","effort":"medium","event":"run_started","model":"gpt-6-luna","modes":["concise","enhance"],"provider":"OpenAI","revision":"e36674574d493b8e350a9c22cd03209fdf5186eb","started_unix_seconds":1797148237}
+{"event":"request_started","id":"ambiguous","input":"你好，今天我想做一个水平","mode":"concise"}
+{"elapsed_ms":3219,"event":"request_completed","id":"ambiguous","mode":"concise","result":{"optimized_text":"你好，今天我想做一个水平。","questions":["你想做的“水平”具体指什么？"]}}
+{"event":"request_started","id":"ambiguous","input":"你好，今天我想做一个水平","mode":"enhance"}
+{"elapsed_ms":1251,"event":"request_completed","id":"ambiguous","mode":"enhance","result":{"optimized_text":"你好，今天我想做一个水平。","questions":["这里的“做一个水平”具体指什么？"]}}
+{"event":"request_started","id":"quotation","input":"请把引文「等等……」原样放在标题中。","mode":"concise"}
+{"elapsed_ms":1100,"event":"request_completed","id":"quotation","mode":"concise","result":{"optimized_text":"请优化以下表述：「请把引文「等等……」原样放在标题中。」","questions":[]}}
+{"event":"request_started","id":"quotation","input":"请把引文「等等……」原样放在标题中。","mode":"enhance"}
+{"elapsed_ms":1878,"event":"request_completed","id":"quotation","mode":"enhance","result":{"optimized_text":"请将引文「等等……」原样放在标题中。","questions":[]}}
+{"event":"request_started","id":"code","input":"请解释 JavaScript 代码 `const copy = [...items];`，保留代码原文。","mode":"concise"}
+{"elapsed_ms":1017,"event":"request_completed","id":"code","mode":"concise","result":{"optimized_text":"请解释以下 JavaScript 代码，并保留代码原文：`const copy = [...items];`","questions":[]}}
+{"event":"request_started","id":"code","input":"请解释 JavaScript 代码 `const copy = [...items];`，保留代码原文。","mode":"enhance"}
+{"elapsed_ms":2980,"event":"request_completed","id":"code","mode":"enhance","result":{"optimized_text":"请解释以下 JavaScript 代码，并保留代码原文：“const copy = [...items];”","questions":[]}}
+{"event":"run_completed"}
