@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useRef, useState } from 'react';
-import { message, type Candidate, type Captured, type Feedback, type HistoryItem, type Mode, type OperationStart, type Result, type Tone } from './domain';
+import { message, type Candidate, type Captured, type Feedback, type HistoryItem, type Mode, type ResultMode, type OperationStart, type Result, type Tone } from './domain';
 import { useEditorBridge } from './useEditorBridge';
 
 /** 在页面间保留本次编辑，分别跟踪已显示的结果和下一次请求使用的原文、模式。 */
@@ -11,8 +11,8 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
   const [undoAvailable, setUndoAvailable] = useState(false);
   const [redoAvailable, setRedoAvailable] = useState(false);
   const [questions, setQuestions] = useState<string[]>([]);
-  const [mode, setMode] = useState<Mode>('polish');
-  const [resultMode, setResultMode] = useState<Mode | null>(null);
+  const [mode, setMode] = useState<Mode>('enhance');
+  const [resultMode, setResultMode] = useState<ResultMode | null>(null);
   const [historyId, setHistoryId] = useState<number | null>(null);
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [phase, setPhase] = useState<'idle' | 'generating' | 'canceling' | 'opening'>('idle');
@@ -227,7 +227,8 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
     setOriginal(item.original); setResultOriginal(item.original);
     resetResultHistory(); resultRef.current = item.result;
     setSource('历史记录'); setResult(item.result); setResultMode(item.mode);
-    setMode(item.mode);
+    // 保留原生成标签，仅为下一次提交选择有效模式。
+    setMode(item.mode === 'polish' ? 'enhance' : item.mode);
     setHistoryId(item.id); setQuestions(item.questions ?? []); onReveal();
     try { await invoke('cancel_operation'); }
     catch (error) { if (version === requestVersion.current) setNotice(message(error)); }

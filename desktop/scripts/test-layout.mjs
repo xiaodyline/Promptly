@@ -24,7 +24,7 @@ function mockDesktop() {
   const sample = {
     original: '帮我整理一份项目周报，重点说下进度、遇到的问题和下周的工作，不要超过 500 字。',
     result: '请撰写一份 500 字以内的项目周报，涵盖本周进度、遇到的问题及下周工作计划。',
-    model: 'example-model', mode: 'polish', questions: ['本周有哪些具体进展和问题？'],
+    model: 'example-model', mode: 'enhance', questions: ['本周有哪些具体进展和问题？'],
     created_at: '2026-12-10 06:31:00', id: 8,
   };
   const settings = { model: sample.model, history_enabled: true, shortcut: 'Ctrl+Alt+Shift+P', popup_enabled: false };
@@ -149,10 +149,10 @@ try {
     const { page, errors } = await createPage(browser, width, 188);
     const button = (name) => page.getByRole('button', { name, exact: true });
     await page.goto(origin + '/?popup');
-    await popupLayout(page, 'preview', ['简洁', '润色']);
-    await button('润色').click();
+    await popupLayout(page, 'preview', ['简洁', '增强']);
+    await button('增强').click();
     await button('复制').waitFor();
-    await popupLayout(page, 'popup-result', ['简洁', '润色', '复制']);
+    await popupLayout(page, 'popup-result', ['简洁', '增强', '复制']);
     await button('复制').click();
     await button('已复制').waitFor();
     await page.goto(origin + '/?popup-long');

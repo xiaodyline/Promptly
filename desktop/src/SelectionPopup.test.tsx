@@ -33,9 +33,10 @@ describe('划词浮窗', () => {
     render(<SelectionPopup />);
     await screen.findByText(source.text);
     expect(ipc.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['selection_snapshot']);
-    click('润色');
+    click('增强');
     const result = await screen.findByLabelText('优化结果');
-    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', { id: 1, mode: 'polish', revision: 1 });
+    expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', { id: 1, mode: 'enhance', revision: 1 });
+    expect(screen.getByText('增强结果')).toBeTruthy();
     expect(screen.getByText('是否保留示例？')).toBeTruthy();
     expect(ipc.invoke.mock.calls.some(([cmd]) => cmd.includes('copy'))).toBe(false);
     fireEvent.change(result, { target: { value: '手动修改' } });
@@ -57,12 +58,12 @@ describe('划词浮窗', () => {
     defer();
     click('简洁');
     click('取消');
-    await screen.findByText('润色');
+    await screen.findByText('增强');
     expect(ipc.invoke).toHaveBeenCalledWith('selection_action', { id: 1, action: 'cancel', revision: 2 });
     await act(async () => resolve(response));
     expect(screen.queryByLabelText('优化结果')).toBeNull();
     defer();
-    click('润色');
+    click('增强');
     ipc.invoke.mockResolvedValueOnce({ ...source, id: 2, text: '新选区' });
     await act(refresh);
     await act(async () => resolve(response));
@@ -82,7 +83,7 @@ describe('划词浮窗', () => {
     await screen.findByRole('button', { name: '取消固定' });
     expect(ipc.invoke).toHaveBeenCalledWith('selection_action', { id: 1, action: 'pin' });
     ipc.invoke.mockRejectedValueOnce('请先配置 OpenAI API Key');
-    click('润色');
+    click('增强');
     await screen.findByText('请先配置 OpenAI API Key');
     expect(screen.getByText(source.text)).toBeTruthy();
     click('简洁');

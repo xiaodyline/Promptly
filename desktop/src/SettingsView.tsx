@@ -59,7 +59,7 @@ export function SettingsView({ state, ask }: { state: SettingsState; ask: Ask })
             <span className="switch-track" />
           </button>
         </div>
-        <p id="popup-hint">在支持读取选区的应用中拖选或双击文字，自动显示预览。点击「简洁」或「润色」后才发送到 OpenAI。</p>
+        <p id="popup-hint">在支持读取选区的应用中拖选或双击文字，自动显示预览。点击「简洁」或「增强」后才发送到 OpenAI。</p>
         {state.popupError && <p className="field-error">{state.popupError}
           <button className="text-button" disabled={unavailable} onClick={() => void state.setPopupEnabled(true)}>重试</button>
         </p>}

@@ -1,7 +1,7 @@
 import { useRef, type KeyboardEvent } from 'react';
 import { Icon } from './Icon';
 import type { Ask } from './ConfirmDialog';
-import { modeLabel, type Settings } from './domain';
+import { modeLabel, modes, type Settings } from './domain';
 import type { WorkspaceState } from './useWorkspace';
 
 /** 将待确认项放在编辑器之外，复制时只传递正文。 */
@@ -84,7 +84,7 @@ export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
     <div className="workspace-toolbar">
       <h1>提示词优化</h1>
       <div className="segmented" role="group" aria-label="优化方式">
-        {(['concise', 'polish'] as const).map((choice) =>
+        {modes.map((choice) =>
           <button key={choice} className={mode === choice ? 'selected' : ''}
             aria-pressed={mode === choice} onClick={() => state.setMode(choice)}>
             <Icon name={choice} size={16} />{modeLabel(choice)}

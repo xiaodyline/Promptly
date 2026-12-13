@@ -457,7 +457,7 @@ mod ipc_tests {
         let store = Store::open(std::path::Path::new(":memory:")).unwrap();
         store.save_user_settings("synthetic-model", true).unwrap();
         let id = store
-            .save_history("合成原文", "原始结果", "polish", "synthetic-model")
+            .save_history("合成原文", "原始结果", "enhance", "synthetic-model")
             .unwrap()
             .unwrap();
         let app = mock_builder()
@@ -612,7 +612,7 @@ mod ipc_tests {
         let store = Store::open(std::path::Path::new(":memory:")).unwrap();
         store.save_user_settings("test", true).unwrap();
         let id = store
-            .save_history("原文", "正文", "polish", "test")
+            .save_history("原文", "正文", "enhance", "test")
             .unwrap()
             .unwrap();
         for starts_enabled in [false, true] {
@@ -708,7 +708,7 @@ mod ipc_tests {
         let history_id = app
             .state::<AppState>()
             .store
-            .save_history("原文", "生成的结果", "polish", "test-model")
+            .save_history("原文", "生成的结果", "enhance", "test-model")
             .unwrap()
             .unwrap();
         // 模拟复制的成功和失败，不访问交互桌面的剪贴板。
@@ -844,7 +844,7 @@ mod ipc_tests {
             invoke(
                 &window,
                 "optimize",
-                json!({"ticket":ticket,"original":"合成原文","mode":"polish"}),
+                json!({"ticket":ticket,"original":"合成原文","mode":"enhance"}),
                 local
             )
             .is_err()
@@ -904,7 +904,7 @@ mod ipc_tests {
         );
         // 使用有效票据验证缺少 Key 或模型时在发送网络请求前失败。
         let (valid_ticket, _) = app.state::<AppState>().requests.advance().unwrap();
-        let arguments = json!({"ticket":valid_ticket,"original":"合成原文","mode":"polish"});
+        let arguments = json!({"ticket":valid_ticket,"original":"合成原文","mode":"enhance"});
         let error = invoke(&window, "optimize", arguments.clone(), local).unwrap_err();
         assert!(error.to_string().contains("请先配置 OpenAI API Key"));
         invoke(&window, "save_key", json!({"key":secret}), local).unwrap();

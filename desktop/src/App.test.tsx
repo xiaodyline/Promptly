@@ -187,6 +187,28 @@ describe('本地历史查询', () => {
   });
   const page = (id: number, next: number | null = null) => ({ items: [item(id)], next_before: next });
 
+  it('旧润色记录只读恢复，再次生成使用增强且保留原记录', async () => {
+    const old = page(31);
+    const fallback = calls.invoke.getMockImplementation()!;
+    calls.invoke.mockImplementation((command: string) => {
+      if (command === 'list_history') return Promise.resolve(old);
+      if (command === 'optimize') return Promise.resolve({ ...result('新结果'), history_id: 32 });
+      return fallback(command);
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '历史记录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '查看' }));
+    expect(screen.getByText('由润色模式生成')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '增强' }).getAttribute('aria-pressed')).toBe('true');
+    expect(calls.invoke.mock.calls.some(([cmd]) => cmd === 'optimize')).toBe(false);
+    fireEvent.click(await screen.findByRole('button', { name: /重新生成/ }));
+    await screen.findByText('由增强模式生成');
+    expect(calls.invoke.mock.calls.filter(([cmd]) => cmd === 'optimize')).toEqual([
+      ['optimize', { ticket: 1, original: '原文31', mode: 'enhance' }],
+    ]);
+    expect(old.items[0]).toEqual(item(31));
+  });
+
   it('分页追加、查询后查看并按本地时间恢复待确认项', async () => {
     const fallback = calls.invoke.getMockImplementation()!;
     calls.invoke.mockImplementation((command: string, args: { beforeId: number | null }) => {
@@ -324,7 +346,7 @@ describe('优化工作区', () => {
     expect(calls.invoke.mock.calls.some(([command]) => command === 'begin_operation')).toBe(false);
     fireEvent.keyDown(input, chord);
     fireEvent.keyDown(input, chord);
-    await waitFor(() => expect(calls.invoke).toHaveBeenCalledWith('optimize', { ticket: 1, original: '需要保留的输入', mode: 'polish' }));
+    await waitFor(() => expect(calls.invoke).toHaveBeenCalledWith('optimize', { ticket: 1, original: '需要保留的输入', mode: 'enhance' }));
     expect(calls.invoke.mock.calls.filter(([command]) => command === 'begin_operation')).toHaveLength(1);
     expect(screen.getByRole('button', { name: '清空工作台' }).hasAttribute('disabled')).toBe(true);
     await act(async () => pending.resolve(result('已完成')));
@@ -404,7 +426,7 @@ describe('优化工作区', () => {
     fireEvent.click(screen.getByRole('button', { name: '简洁' }));
     await act(async () => pending.resolve({ optimized_text: '候选正文', questions: ['候选问题？'] }));
     const preview = screen.getByRole('region', { name: '新结果预览' });
-    expect(preview.textContent).toContain('润色');
+    expect(preview.textContent).toContain('增强');
     expect(preview.textContent).toContain('候选正文');
     expect(preview.textContent).toContain('候选问题？');
     fireEvent.click(screen.getByRole('button', { name: '保留现有编辑' }));
@@ -459,13 +481,13 @@ describe('优化工作区', () => {
     fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
     await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('第一版'));
     expect(screen.getByText('来源：手动输入')).toBeTruthy();
-    expect(screen.getByText('由润色模式生成')).toBeTruthy();
+    expect(screen.getByText('由增强模式生成')).toBeTruthy();
     await waitFor(() => expect(screen.getByRole('button', { name: /重新生成/ }).hasAttribute('disabled')).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: /重新生成/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: '取消' })).toBeTruthy());
     fireEvent.change(screen.getByLabelText('优化结果'), { target: { value: '我的编辑' } });
     fireEvent.click(screen.getByRole('button', { name: '简洁' }));
-    expect(screen.getByText('由润色模式生成')).toBeTruthy();
+    expect(screen.getByText('由增强模式生成')).toBeTruthy();
     next.resolve(result('迟到的新结果'));
     await waitFor(() => expect(screen.getByRole('button', { name: '使用新结果' })).toBeTruthy());
     expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('我的编辑');
@@ -473,7 +495,7 @@ describe('优化工作区', () => {
     fireEvent.click(screen.getByRole('button', { name: '使用新结果' }));
     expect(calls.invoke.mock.calls.filter(([command]) => command === 'auto_copy')).toHaveLength(1);
     expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('迟到的新结果');
-    expect(screen.getByText('由润色模式生成')).toBeTruthy();
+    expect(screen.getByText('由增强模式生成')).toBeTruthy();
     expect(screen.getByRole('button', { name: '简洁' }).className).toContain('selected');
   });
 
@@ -732,8 +754,10 @@ describe('优化工作区', () => {
     });
     render(<App />);
     await waitFor(() => expect(polls).toBe(1));
+    fireEvent.click(screen.getByRole('button', { name: '简洁' }));
     await act(async () => { await receive!(); });
     await waitFor(() => expect(screen.getByRole('button', { name: '取消' })).toBeTruthy());
+    expect(calls.invoke.mock.calls.find(([cmd]) => cmd === 'optimize')?.[1]?.mode).toBe('concise');
     expect(screen.getByText('来源：剪贴板')).toBeTruthy();
     expect((screen.getByLabelText('原始需求') as HTMLTextAreaElement).value).toBe(text);
     expect(calls.invoke.mock.calls.find(([command]) => command === 'optimize')?.[1]?.original).toBe(text);
@@ -1266,6 +1290,8 @@ describe('优化工作区', () => {
     fireEvent.click(screen.getByRole('button', { name: /重新生成/ }));
     await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('第 2 版'));
     const requests = calls.invoke.mock.calls.filter(([command]) => command === 'optimize');
+    expect(screen.getByText('由简洁模式生成')).toBeTruthy();
+    expect(requests[0][1]).toMatchObject({ original: '最初需求', mode: 'enhance' });
     expect(requests[1][1]).toMatchObject({ original: '最初需求', mode: 'concise' });
     fireEvent.change(screen.getByLabelText('优化结果'), { target: { value: '编辑后的正文' } });
     fireEvent.click(screen.getByRole('button', { name: '复制' }));

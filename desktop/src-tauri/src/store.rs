@@ -319,7 +319,7 @@ mod tests {
             };
             let result = if index == 2 { "50%_A" } else { "500XA" };
             store
-                .save_history(original, result, "polish", "model")
+                .save_history(original, result, "enhance", "model")
                 .unwrap();
         }
         let mut before = None;
@@ -361,13 +361,13 @@ mod tests {
         for permit in [disabled, old] {
             assert_eq!(
                 store
-                    .save_generation(permit, "原文", "正文", "polish", "a", &questions)
+                    .save_generation(permit, "原文", "正文", "enhance", "a", &questions)
                     .unwrap(),
                 None
             );
         }
         let id = store
-            .save_generation(current, "原文", "正文", "polish", "a", &questions)
+            .save_generation(current, "原文", "正文", "enhance", "a", &questions)
             .unwrap()
             .unwrap();
         store
@@ -420,7 +420,7 @@ mod tests {
         assert!(!settings.history_enabled);
         assert_eq!(
             store
-                .save_history("原文", "结果", "polish", "model")
+                .save_history("原文", "结果", "enhance", "model")
                 .unwrap(),
             None
         );
@@ -429,7 +429,7 @@ mod tests {
             .save_user_settings(&settings.model, settings.history_enabled)
             .unwrap();
         let id = store
-            .save_history("原文", "结果", "polish", "model")
+            .save_history("原文", "结果", "enhance", "model")
             .unwrap()
             .unwrap();
         settings.history_enabled = false;
@@ -438,7 +438,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .save_history("迟到", "结果", "polish", "model")
+                .save_history("迟到", "结果", "enhance", "model")
                 .unwrap(),
             None
         );
@@ -480,7 +480,7 @@ mod tests {
         let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
         store.save_user_settings("test-model", true).unwrap();
         let first = store
-            .save_history("原文", "第一版", "polish", "test-model")
+            .save_history("原文", "第一版", "enhance", "test-model")
             .unwrap()
             .unwrap();
         let second = store
@@ -531,6 +531,20 @@ mod tests {
     }
 
     #[test]
+    fn regeneration_preserves_legacy_mode_and_original_result() {
+        let store = Store::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+        store.save_user_settings("model", true).unwrap();
+        for (mode, text) in [("polish", "旧结果"), ("enhance", "新结果")] {
+            store.save_history("同一原文", text, mode, "model").unwrap();
+        }
+        let rows = store.list_history().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].mode, "enhance");
+        assert_eq!(rows[1].mode, "polish");
+        assert_eq!(rows[1].result, "旧结果");
+    }
+
+    #[test]
     fn deleted_id_is_never_reused_even_after_legacy_migration() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE history (id INTEGER PRIMARY KEY, original TEXT NOT NULL, result TEXT NOT NULL, mode TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
@@ -542,7 +556,7 @@ mod tests {
         let old = legacy[0].id;
         store.delete_history(Some(old)).unwrap();
         let new = store
-            .save_history("新原文", "新结果", "polish", "model")
+            .save_history("新原文", "新结果", "enhance", "model")
             .unwrap()
             .unwrap();
         assert_ne!(old, new);
@@ -583,7 +597,7 @@ mod tests {
                     store.history_permit().unwrap(),
                     "已保存原文",
                     "结果",
-                    "polish",
+                    "enhance",
                     "test-model",
                     &["保留问题？".into()],
                 )
@@ -591,7 +605,7 @@ mod tests {
             store.save_user_settings("test-model", false).unwrap();
             assert!(
                 store
-                    .save_history("不应保存", "结果", "polish", "test-model")
+                    .save_history("不应保存", "结果", "enhance", "test-model")
                     .unwrap()
                     .is_none()
             );

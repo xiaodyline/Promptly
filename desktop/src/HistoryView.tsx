@@ -68,7 +68,7 @@ export function HistoryView({ enabled, history, ask, onOpen, onSettings }: Props
       {items.map((item) => <article className="history-item" key={item.id}>
         <div className="history-body">
           <div className="history-meta">
-            <strong><Icon name={item.mode} size={14} />{modeLabel(item.mode)}</strong>
+            <strong><Icon name={item.mode === 'polish' ? 'enhance' : item.mode} size={14} />{modeLabel(item.mode)}</strong>
             <span>{item.model}</span>
             <time>{formatHistoryTime(item.created_at)}</time>
           </div>

@@ -238,8 +238,8 @@ unsafe fn verify_popup(
         }
         let mut initial = RECT::default();
         GetWindowRect(hwnd, &mut initial)?;
-        find_button(automation, &popup, "润色")?
-            .ok_or_else(|| error("浮窗缺少润色按钮"))?
+        find_button(automation, &popup, "增强")?
+            .ok_or_else(|| error("浮窗缺少增强按钮"))?
             .Invoke()?;
         let editor = wait_for("浮窗未收到模拟结果", || {
             find_editor(automation, &popup, "优化结果")

@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { message, modeLabel, type Mode, type Result } from './domain';
+import { message, modeLabel, modes, type Mode, type Result } from './domain';
 import { Icon } from './Icon';
 import './styles/selection.css';
 
@@ -51,7 +51,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
   const [error, setError] = useState('');
   const operation = useRef(selection.revision);
   const busy = useRef(false);
-  const generating = task === 'concise' || task === 'polish';
+  const generating = task === 'concise' || task === 'enhance';
 
   useLayoutEffect(() => {
     const card = frame.current!;
@@ -168,8 +168,8 @@ function SelectionCard({ selection }: { selection: Selection }) {
           <button className="secondary" onClick={cancel} disabled={task === 'cancel'}>取消</button>
         </> : <>
           {!result && <span className="popup-privacy"><Icon name="lock" size={13} />点击后发送至 OpenAI</span>}
-          {(['concise', 'polish'] as const).map((mode) =>
-            <button key={mode} className={result ? 'popup-retry' : mode === 'polish' ? 'primary' : 'secondary'}
+          {modes.map((mode) =>
+            <button key={mode} className={result ? 'popup-retry' : mode === 'enhance' ? 'primary' : 'secondary'}
               title={result ? '用原文重新' + modeLabel(mode) : '发送至 OpenAI 进行' + modeLabel(mode)}
               disabled={!!task} onClick={() => void run(mode)}>
               <Icon name={mode} size={16} />{modeLabel(mode)}

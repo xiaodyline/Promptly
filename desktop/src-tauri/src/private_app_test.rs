@@ -271,9 +271,9 @@ mod tests {
 
     #[test]
     fn synthetic_result_uses_the_same_input_and_output_validation() {
-        assert!(synthetic_result("", "需求", "polish").is_err());
+        assert!(synthetic_result("", "需求", "enhance").is_err());
         assert!(synthetic_result("test-model", "需求", "unknown").is_err());
-        let result = synthetic_result("test-model", "需求", "polish").unwrap();
+        let result = synthetic_result("test-model", "需求", "enhance").unwrap();
         assert_eq!(result.optimized_text, "模拟整理后的需求");
         assert_eq!(result.questions, ["测试待确认项"]);
     }
