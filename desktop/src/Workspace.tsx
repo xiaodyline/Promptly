@@ -1,19 +1,10 @@
-import { Help } from './Feedback';
+import { Tip, Questions } from './Feedback';
 import { StreamPreview } from './Streaming';
 import { useRef, type KeyboardEvent } from 'react';
 import { Icon } from './Icon';
 import type { Ask } from './ConfirmDialog';
-import { modeLabel, modes, type Settings } from './domain';
+import { modeLabel, modes, type Settings, type SettingsPage } from './domain';
 import type { WorkspaceState } from './useWorkspace';
-
-/** 将待确认项放在编辑器之外，复制时只传递正文。 */
-function Questions({ items }: { items: string[] }) {
-  if (!items.length) return null;
-  return <div className="questions" tabIndex={0}>
-    <strong>待确认</strong>
-    {items.map((item, index) => <p key={index}>{item}</p>)}
-  </div>;
-}
 
 /** 展示候选的实际生成模式和完整内容，明确选择后才替换已有编辑。 */
 function CandidatePreview({ state }: { state: WorkspaceState }) {
@@ -41,7 +32,7 @@ export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
   settings: Settings | null;
   shortcutError: string | null;
   ask: Ask;
-  onSettings: () => void;
+  onSettings: (page: SettingsPage) => void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const { mode, original, source, result, resultMode, questions, busy, copying, copied, autoCopying, stale } = state;
@@ -86,30 +77,29 @@ export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
 
   return <>
     <div className="workspace-toolbar">
-      <h1>提示词优化</h1>
       <div className="segmented" role="group" aria-label="优化方式">
         {modes.map((choice) =>
-          <button key={choice} className={mode === choice ? 'selected' : ''}
+          <Tip key={choice} text={choice === 'concise' ? '纠错、去冗余，调整语序。' : '梳理任务顺序，补充原文要求的必要核验。'}>
+          <button className={mode === choice ? 'selected' : ''}
             aria-pressed={mode === choice} onClick={() => state.setMode(choice)}>
             <Icon name={choice} size={16} />{modeLabel(choice)}
-          </button>)}
+          </button></Tip>)}
       </div>
-      <Help label="优化方式说明">简洁会纠错、去冗余并调整语序。增强还会梳理任务顺序，补充原文要求的必要核验。</Help>
-      <button className="reset-button" disabled={!state.canReset} onClick={askReset}>
+      {(original || result || state.canReset || resultMode) &&       <button className="reset-button" disabled={!state.canReset} onClick={askReset}>
         <Icon name="reset" size={16} />清空工作台
-      </button>
+      </button>}
     </div>
     <div className="editor-grid">
       <section className="editor-card original-card">
         <div className="card-title">
           <h2><Icon name="original" />原始需求</h2>
-          <span className="source">来源：{source}</span>
+          {source !== '手动输入' && <span className="source">来源：{source}</span>}
         </div>
         <div className="editing-area">
           <textarea ref={input} aria-label="原始需求" value={original} readOnly={busy}
             onKeyDown={handleOriginalKey} aria-keyshortcuts="Control+Enter"
             onChange={(event) => state.editOriginal(event.target.value)}
-            placeholder="输入或粘贴需要优化的文字…" />
+            placeholder="输入或粘贴需要优化的内容" />
         </div>
         <div className="editor-tools">
           <span className="count">{original.length.toLocaleString()} 字</span>
@@ -143,6 +133,7 @@ export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
           </div>}
         </div>
         <Questions items={questions} />
+        {(result || state.undoAvailable || state.redoAvailable) &&
         <div className="editor-tools">
           <div className="edit-actions">
             <button className="undo" aria-label="撤销" title="撤销 (Ctrl+Z)" disabled={!state.undoAvailable || autoCopying}
@@ -151,30 +142,28 @@ export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
               onClick={() => state.moveResultHistory('redo')}><Icon name="redo" /></button>
             <span className="count">{result.length.toLocaleString()} 字</span>
           </div>
-          <button className={copied ? 'copy-button copied' : 'copy-button'} disabled={!result.trim() || inProgress} onClick={state.copy}>
+          <button aria-live="polite" className={copied ? 'copy-button copied' : 'copy-button'} disabled={!result.trim() || inProgress} onClick={state.copy}>
             <Icon name={inProgress ? 'loader' : copied ? 'check' : 'copy'} size={16} />
             {inProgress ? '复制中…' : copied ? '已复制' : '复制'}
           </button>
-        </div>
+        </div>}
       </section>
     </div>
     <CandidatePreview state={state} />
     <footer className="workspace-footer">
       <div className="quick-info">
-        <button className="shortcut-link" onClick={onSettings}>
+        <Tip text={`快捷键在选区不可读时使用当前剪贴板，内容可能过期，并可能立即发送到 ${settings?.provider ?? 'OpenAI'}。取消无法撤回已发送内容。工作台和浮窗在满足条件时会自动复制并覆盖剪贴板。已识别的受保护控件不会读取。${settings?.provider ?? 'OpenAI'} 可能按其 API 数据政策保留部分内容。历史默认关闭。关闭窗口后应用驻留托盘。`}>
+        <button className="shortcut-link" onClick={() => onSettings('shortcut')}>
           <Icon name="keyboard" />
           {shortcutError ? <span className="field-error">快捷键不可用 · {shortcutError}</span>
             : <><span>全局快捷键</span>{settings?.shortcut && <kbd>{settings.shortcut}</kbd>}</>}
-        </button>
-        {settings && <button onClick={onSettings}>
+        </button></Tip>
+        {settings && <button onClick={() => onSettings('popup')}>
           <Icon name="selection" size={16} />划词浮窗{settings.popup_enabled ? '已开启' : '已关闭'}
         </button>}
-        {settings && <button onClick={onSettings}>
+        {settings && <button onClick={() => onSettings('privacy')}>
           <Icon name="history" size={16} />{settings.history_enabled ? '历史保存已开启' : '历史保存已关闭'}
         </button>}
-      </div>
-      <div className="privacy-link">发送与复制
-        <Help label="发送与复制说明">快捷键在选区不可读时使用当前剪贴板，内容可能过期，并可能立即发送到 {settings?.provider ?? 'OpenAI'}。取消无法撤回已发送内容。工作台和浮窗在满足条件时会自动复制并覆盖剪贴板。已识别的受保护控件不会读取。{settings?.provider ?? 'OpenAI'} 可能按其 API 数据政策保留部分内容。历史默认关闭。关闭窗口后应用驻留托盘。</Help>
       </div>
     </footer>
   </>;

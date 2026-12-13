@@ -1,7 +1,7 @@
 import { Toasts } from './Feedback';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import type { Section } from './domain';
+import type { Section, SettingsPage } from './domain';
 import { HistoryView } from './HistoryView';
 import { useHistory } from './useHistory';
 import { Workspace } from './Workspace';
@@ -22,6 +22,11 @@ const pages = [
 export default function App() {
   const [section, setSection] = useState<Section>('workspace');
   const config = useSettings();
+  const [settingsPage, setSettingsPage] = useState<SettingsPage>('model');
+  function openSettings(page: SettingsPage = 'model') {
+    setSettingsPage(page);
+    navigate('settings');
+  }
   const main = useRef<HTMLElement>(null);
   const [historyRevision, setHistoryRevision] = useState(0);
   const { ask, dismiss, dialog } = useConfirmation();
@@ -33,7 +38,7 @@ export default function App() {
   }
   // 浮窗只通知导航或历史变化，不把原文和结果写进工作台的编辑会话。
   const handlePopup = useEffectEvent((action: string) => {
-    if (action === 'settings') navigate('settings');
+    if (action === 'settings') openSettings('popup');
     if (action === 'history') setHistoryRevision((current) => current + 1);
   });
   useEffect(() => {
@@ -57,7 +62,7 @@ export default function App() {
   return <div className="app-shell">
     <header className="topbar">
       <div className="bar-content">
-        <div className="brand"><img width="36" height="36" src="/promptly.svg" alt="" />Promptly</div>
+        <div className="brand"><img width="30" height="30" src="/promptly.svg" alt="" />Promptly</div>
         <nav aria-label="主导航">
           {pages.map(({ id, label }) =>
             <button key={id} aria-current={section === id ? 'page' : undefined}
@@ -67,8 +72,8 @@ export default function App() {
         </nav>
         <button className={config.ready ? 'connection ready' : 'connection'}
           title={config.ready ? `${config.saved?.provider} · ${connection}，点击管理连接` : config.connection}
-          onClick={() => navigate('settings')}>
-          <span className="dot" /><span className="connection-name">{connection}</span><Icon name="arrow" size={14} />
+          onClick={() => openSettings()}>
+          <span className="connection-name">{connection}</span><Icon name="arrow" size={14} />
         </button>
       </div>
     </header>
@@ -82,10 +87,10 @@ export default function App() {
         </div>}
         <Toasts value={feedback} />
         {section === 'workspace' && <Workspace state={workspace} settings={config.saved}
-          shortcutError={config.shortcutError} ask={ask} onSettings={() => navigate('settings')} />}
+          shortcutError={config.shortcutError} ask={ask} onSettings={openSettings} />}
         {section === 'history' && <HistoryView enabled={config.saved?.history_enabled} history={history}
-          onOpen={workspace.openHistory} onSettings={() => navigate('settings')} ask={ask} />}
-        {section === 'settings' && <SettingsView state={config} ask={ask} />}
+          onOpen={workspace.openHistory} onSettings={() => openSettings('privacy')} ask={ask} />}
+        {section === 'settings' && <SettingsView state={config} ask={ask} page={settingsPage} onPage={setSettingsPage} />}
       </div>
     </main>
     {dialog}

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { cloneElement, useEffect, useId, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import type { Feedback } from './domain';
 
@@ -48,4 +48,25 @@ export function Help({ label, children }: { label: string; children: React.React
     <Icon name="info" size={16} />
     {position && <span id={id} role="tooltip" style={position}>{children}</span>}
   </button>;
+}
+
+/** 挂在操作本身的说明，悬停、聚焦均可查看，Esc 只关闭说明。 */
+export function Tip({ text, children }: { text:string; children:React.ReactElement<React.ButtonHTMLAttributes<HTMLButtonElement>> }) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  return <span className="with-tip" onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
+    onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}
+    onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }}>
+    {cloneElement(children, { 'aria-describedby': open ? id : undefined })}
+    {open && <span role="tooltip" id={id}>{text}</span>}
+  </span>;
+}
+
+/** 追问与正文独立，切换折叠状态不会修改编辑器内容。 */
+export function Questions({ items }: { items: string[] }) {
+  if (!items.length) return null;
+  return <details className="questions" open key={JSON.stringify(items)}>
+    <summary>待确认 · {items.length}</summary>
+    {items.map((item, index) => <p key={index}>{item}</p>)}
+  </details>;
 }

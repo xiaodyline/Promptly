@@ -1,4 +1,4 @@
-import { Toasts } from './Feedback';
+import { Toasts, Questions } from './Feedback';
 import { StreamPreview, canRetry, useStreaming } from './Streaming';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -17,10 +17,9 @@ type Action = 'pin' | 'unpin' | 'dismiss' | 'settings' | 'cancel';
 type Delivery = Result & { copied: boolean; copy_warning?: string };
 type Task = Mode | 'copy' | 'cancel';
 
-function delivered(value: Delivery, mode: Mode): Feedback {
-  const status = value.copied ? modeLabel(mode) + '完成，已复制到剪贴板' : value.copy_warning ?? '请手动复制';
-  return { text: [status, value.history_warning].filter(Boolean).join('。'),
-    tone: value.copied && !value.history_warning ? 'success' : 'warning', copy: true };
+function delivered(value: Delivery): Feedback | null {
+  const text = [value.copied ? null : value.copy_warning ?? '请手动复制', value.history_warning].filter(Boolean).join('。');
+  return text ? { text, tone: 'warning', copy: true } : null;
 }
 
 /** 先监听再读取，覆盖 WebView 初始化期间的划词。旧响应不能复活已关闭的选区。 */
@@ -93,7 +92,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
           if (current.error) {
             setError(current.error);
             setFailed(canRetry(current.error) ? current.mode ?? null : null);
-          } else if (current.generated) setNotice(delivered(current.generated, current.generated.mode));
+          } else if (current.generated) setNotice(delivered(current.generated));
           busy.current = false;
           setTask(null);
           setRecovering(false);
@@ -114,7 +113,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
       setFailed(canRetry(selection.error) ? selection.mode ?? null : null);
     } else if (selection.generated && selection.generated.version === selection.revision
         && (selection.generated.copied || selection.generated.copy_warning)) {
-      setNotice(delivered(selection.generated, selection.generated.mode));
+      setNotice(delivered(selection.generated));
     }
   }, [selection.restored, selection.hidden]);
 
@@ -205,7 +204,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
         });
         if (revision !== operation.current) return;
         setCopied(true);
-        setNotice({ text: feedback.history_warning ?? '已复制到剪贴板', tone:feedback.history_warning ? 'warning' : 'success', copy:true });
+        setNotice(feedback.history_warning ? {text: feedback.history_warning, tone:'warning', copy:true} : null);
       } else if (next !== 'copy') {
         const preview = stream.begin();
         const value = await invoke<Delivery>('optimize_selection', {
@@ -218,7 +217,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
         edit.current = 0;
         setCopied(value.copied);
         setResult({ ...value, mode: next, version:revision });
-        setNotice(delivered(value, next));
+        setNotice(delivered(value));
       }
     } catch (reason) {
       if (revision === operation.current) {
@@ -257,7 +256,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
   </>;
   return <div className={compact ? 'popup-frame compact' : 'popup-frame'} ref={frame}
     style={{ maxHeight: selection.maxHeight ?? 440 }}>
-    <section className="selection-card" aria-label="划词浮窗" style={{ backgroundColor: 'rgb(255 255 255 / ' + (selection.opacity ?? 95) + '%)' }}>
+    <section className="selection-card" aria-label="划词浮窗" style={{ backgroundColor: 'rgb(255 255 255 / ' + (selection.opacity ?? 100) + '%)' }}>
       {compact ? <div className="compact-actions">
         <img src="/promptly.svg" width="22" height="22" alt="" />
         <button className="quick" {...activationProps('concise')}><Icon name="concise" size={16} />简洁</button>
@@ -277,7 +276,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
       {(result || generating || shown) && <div className={'popup-result' + (shown ? ' streaming' : '') + (stream.finishing ? ' settling' : '')}>
         {result && <div className="popup-draft">
         <label htmlFor="popup-result"><Icon name="spark" size={16} />{modeLabel(result.mode)}结果</label>
-        <textarea id="popup-result" aria-label="优化结果" readOnly={!!task} rows={3}
+        <textarea id="popup-result" aria-label="优化结果" readOnly={!!task} rows={1}
           onFocus={stream.skip}
           spellCheck={false} value={result.optimized_text}
           onChange={(event) => {
@@ -290,9 +289,7 @@ function SelectionCard({ selection }: { selection: Selection }) {
             setCopied(false);
             setError('');
           }} />
-        {result.questions.length > 0 && <div className="questions" tabIndex={0}>
-          <strong>待确认</strong>{result.questions.map((question, index) => <p key={index}>{question}</p>)}
-        </div>}
+        <Questions items={result.questions} />
         </div>}
         {shown && <StreamPreview {...stream} text={shown} />}
       </div>}
@@ -308,14 +305,15 @@ function SelectionCard({ selection }: { selection: Selection }) {
               disabled={!!task || !result?.optimized_text.trim()} {...activationProps(mode)}>
               <Icon name={mode} size={16} />{modeLabel(mode)}
             </button>)}
-          {result && <button className={copied ? 'secondary popup-copy copied' : 'primary popup-copy'} title={copied ? '再次复制当前正文' : '复制当前正文'}
+          {result && <button aria-live="polite" className={copied ? 'secondary popup-copy copied' : 'primary popup-copy'} title={copied ? '再次复制当前正文' : '复制当前正文'}
             onClick={() => void run('copy')} disabled={!!task || !result.optimized_text.trim()}>
             <Icon name={task === 'copy' ? 'loader' : copied ? 'check' : 'copy'} size={15} />
             {task === 'copy' ? '复制中…' : copied ? '已复制' : '复制'}
           </button>}
         </>}
       </footer>}
-      <Toasts value={notice} />
+      {compact ? <Toasts value={notice} /> :
+        <div className="delivery-note" role="status" tabIndex={notice ? 0 : undefined} title={notice?.text}>{notice?.text}</div>}
     </section>
   </div>;
 }

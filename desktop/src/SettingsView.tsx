@@ -1,11 +1,11 @@
 import { Help } from './Feedback';
-import type { Provider, Effort } from './domain';
+import type { Provider, Effort, SettingsPage } from './domain';
 import { Icon } from './Icon';
 import type { Ask } from './ConfirmDialog';
 import type { SettingsState } from './useSettings';
 
 /** 管理连接、保存策略、划词浮窗与快捷键，各组操作分别提交，密码只接受新输入。 */
-export function SettingsView({ state, ask }: { state: SettingsState; ask: Ask }) {
+export function SettingsView({ state, ask }: { state: SettingsState; ask: Ask; page: SettingsPage; onPage: (page: SettingsPage) => void }) {
   const { saved, draft, saving, keyConfigured, keyInput, edit, dirty, shortcutDirty } = state;
   const unavailable = !saved || !!saving;
   const masked = !!keyConfigured && !keyInput;

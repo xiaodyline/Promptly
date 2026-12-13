@@ -4,27 +4,27 @@
 /* 桌面窗口共用的颜色、间距和交互状态。 */
 :root {
   font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
-  color: #202238;
+  color: #202438;
   background: #f6f7fb;
   font-size: 14px;
   line-height: 1.55;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-  --ink: #202238;
-  --muted: #62697e;
+  --ink: #202438;
+  --muted: #697189;
   --quiet: #656c80;
-  --accent: #5945d8;
+  --accent: #6355f6;
   --accent-dark: #4633c0;
   --lavender: #eeebff;
-  --border: #dfe2ed;
+  --border: #e4e7f0;
   --rule: #ebedf4;
   --danger: #b42c46;
   --success: #137054;
   --warning: #925419;
-  --gutter: clamp(20px, 3.1vw, 48px);
+  --gutter: 24px;
   --panel-pad: clamp(17px, 2vw, 26px);
-  --gap: clamp(14px, 1.9vw, 28px);
-  --shadow: 0 3px 8px #22264904, 0 1px 2px #22264904;
+  --gap: 16px;
+  --shadow: none;
 }
 * { box-sizing: border-box; }
 body, h1, h2, p { margin: 0; }
@@ -39,7 +39,7 @@ button {
   justify-content: center;
   gap: 7px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: 8px;
   padding: 0;
   background: transparent;
   font-size: 13px;
@@ -48,7 +48,7 @@ button {
   white-space: nowrap;
   transition: color .15s, border-color .15s, background-color .15s, box-shadow .15s;
 }
-button:disabled { cursor: not-allowed; color: #9da2b5; }
+button:disabled { cursor: not-allowed; color: #737b90; }
 :focus-visible { outline: 3px solid #7565ef; outline-offset: 3px; }
 ::selection { color: #221853; background: #dfdaff; }
 ::placeholder { color: #70778b; }
@@ -66,10 +66,10 @@ button:disabled { cursor: not-allowed; color: #9da2b5; }
   display: grid;
   align-items: center;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  height: 69px;
+  height: 59px;
   gap: var(--gap);
 }
-.brand { display: flex; align-items: center; gap: 9px; font-size: 21px; letter-spacing: -.7px; font-weight: 700; }
+.brand { display: flex; align-items: center; gap: 9px; font-size: 18px; letter-spacing: -.7px; font-weight: 700; }
 .brand img { display: block; }
 nav { display: flex; align-items: stretch; height: 100%; gap: 14px; }
 .nav { position: relative; padding-inline: 13px; font-size: 14px; font-weight: 500; color: var(--muted); }
@@ -107,26 +107,26 @@ main { flex: 1; min-height: 0; overflow-y: auto; }
   display: flex;
   flex-direction: column;
   gap: var(--gap);
-  padding-block: clamp(22px, 3.6vh, 36px);
+  padding-block: 20px;
   min-height: 100%;
 }
 .page-title { display: flex; align-items: center; }
-.panel, .editor-card { min-width: 0; border: 1px solid var(--border); border-radius: 15px; background: #fff; box-shadow: var(--shadow); }
+.panel, .editor-card { min-width: 0; border: 1px solid var(--border); border-radius: 12px; background: #fff; box-shadow: var(--shadow); }
 
 .inline-actions { display: flex; align-items: center; gap: 10px; }
-.primary, .secondary, .copy-button, .danger { min-height: 38px; padding: 8px 16px; font-weight: 600; }
+.primary, .secondary, .copy-button, .danger { min-height: 36px; padding: 8px 16px; font-weight: 600; }
 .primary, .danger { background-color: var(--accent); color: #fff; box-shadow: 0 2px 5px #4332b326; }
 .primary:hover:not(:disabled) { background-color: var(--accent-dark); }
-.primary:disabled { background-color: #b4abed; color: #fff; box-shadow: none; }
+.primary:disabled { background-color: #837bc0; color: #fff; box-shadow: none; }
 .secondary, .copy-button { border-color: #d9ddea; background: #fff; color: #42495f; }
 .secondary:hover:not(:disabled), .copy-button:hover:not(:disabled), .undo:hover:not(:disabled) {
   color: var(--accent); border-color: #c6bff1; background: #f7f6ff;
 }
-.secondary:disabled, .copy-button:disabled { color: #959cb0; background: #f6f7fb; border-color: #e6e8f0; }
+.secondary:disabled, .copy-button:disabled { color: #737b90; background: #f6f7fb; border-color: #e6e8f0; }
 .text-button { color: var(--accent); font-weight: 500; min-height: 32px; padding-inline: 6px; }
 .text-button:hover:not(:disabled) { color: var(--accent-dark); background: var(--lavender); }
-.destructive:not(:disabled) { color: var(--danger); }
-.destructive:hover:not(:disabled) { color: #97162e; border-color: #efc3cc; background: #fff5f6; }
+.destructive:not(:disabled) { color: var(--muted); }
+.destructive:is(:hover,:focus-visible):not(:disabled) { color: #97162e; border-color: #efc3cc; background: #fff5f6; }
 .danger { background-color: var(--danger); box-shadow: none; }
 .danger:hover { background-color: #9b2139; }
 

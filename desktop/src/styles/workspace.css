@@ -27,7 +27,7 @@
   min-height: 310px;
   transition: border-color .15s, box-shadow .15s;
 }
-.editor-card:has(textarea:focus) { border-color: #897de7; box-shadow: 0 0 0 3px #785bf016; }
+.editor-card:has(textarea:focus) { border-color: #897de7; box-shadow: 0 0 0 1px #785bf016; }
 .card-title {
   flex: none;
   flex-wrap: wrap;
@@ -50,8 +50,8 @@
   background: transparent;
   border: none;
   padding: 18px var(--panel-pad);
-  font-size: 15px;
-  line-height: 1.9;
+  font-size: 16px;
+  line-height: 1.8;
   color: #2c3046;
   caret-color: var(--accent);
   overflow-wrap: anywhere;
@@ -80,18 +80,18 @@
   pointer-events: none;
   user-select: none;
 }
-.result-placeholder img { width: clamp(100px, 18vh, 160px); margin-bottom: 8px; }
+.result-placeholder img { width: clamp(72px, 12vh, 104px); margin-bottom: 8px; }
 .result-placeholder strong { font-size: 15px; font-weight: 550; color: #555c74; }
 .result-placeholder .icon { color: var(--accent); margin-bottom: 12px; }
 .editing-area:has(textarea:focus:not([readonly])) .result-placeholder { visibility: hidden; }
 .editor-tools { flex: none; gap: 8px; padding: 13px var(--panel-pad); min-height: 69px; border-top: 1px solid var(--rule); }
-.generate { min-height: 40px; padding-inline: 15px 12px; gap: 8px; }
+.generate { min-width: 112px; min-height: 36px; padding-inline: 15px 12px; gap: 8px; }
 .generate:not(:disabled) { background-image: linear-gradient(115deg, #ffffff11, #37159418); }
 .key-tip { display: inline-flex; gap: 2px; align-items: center; font: 500 11px "Segoe UI", sans-serif; padding: 3px 5px; margin-left: 5px; background: #ffffff26; border-radius: 5px; }
 .edit-actions { display: flex; align-items: center; gap: 3px; }
 .undo { border-radius: 7px; width: 32px; height: 32px; color: var(--muted); }
-.edit-actions .count { padding-left: 13px; margin-left: 7px; border-left: 1px solid var(--border); }
-.copy-button { color: var(--accent); background: #f6f4ff; border-color: #d9d3fc; min-width: 94px; min-height: 40px; }
+.edit-actions .count { order: -1; padding-right: 12px; margin-right: 6px; border-right: 1px solid var(--border); }
+.copy-button { color: var(--accent); background: #f6f4ff; border-color: #d9d3fc; min-width: 112px; min-height: 36px; }
 .copy-button.copied { color: var(--success); background: #e9f8f1; border-color: #b6e4ce; }
 .questions {
   padding: 11px var(--panel-pad);
@@ -165,3 +165,9 @@
   .reset-button { padding-inline: 2px; }
   .editor-tools .count { font-size: 11px; }
 }
+
+.questions summary { cursor: pointer; font-weight: 600; }
+.questions summary:focus-visible { outline-offset: 0; }
+.with-tip { position: relative; display: inline-flex; }
+.with-tip [role=tooltip] { position:absolute; top:calc(100% + 7px); left:0; background:#242840; color:white; font-size:13px; font-weight:400; white-space:normal; width:min(300px,60vw); z-index:5; padding:10px 14px; border-radius:8px; text-align:left; }
+.quick-info .with-tip [role=tooltip] { top:auto; bottom:calc(100% + 7px); }

@@ -223,9 +223,9 @@ try {
     await button('增强').click();
     await button('已复制').waitFor();
     await page.setViewportSize({width,height:400});
-    await page.getByText('增强完成，已复制到剪贴板').waitFor();
+    await button('已复制').waitFor();
     await popupLayout(page, 'popup-result', ['固定浮窗','简洁', '增强', '已复制']);
-    assert.ok(await page.locator('.toast').evaluate(node=>node.getBoundingClientRect().bottom<=innerHeight));
+    assert.equal(await page.locator('.toast').count(),0);
     await button('已复制').click();
     await button('已复制').waitFor();
     await page.goto(origin + '/?popup-long');
@@ -234,7 +234,7 @@ try {
     await button('已复制').waitFor();
     await popupLayout(page, 'popup-long', ['增强', '已复制']);
     await button('增强').click();
-    await page.getByText('增强完成，已复制到剪贴板').waitFor();
+    await button('已复制').waitFor();
     assert.deepEqual(errors, []);
     await page.close();
     console.log(width + ' 紧凑操作栏、展开、长文本和操作范围通过');
@@ -245,7 +245,7 @@ try {
     const button = (name) => page.getByRole('button', { name, exact: true });
     const original = page.getByLabel('原始需求', { exact: true });
     await button('gpt-5.4-mini').waitFor();
-    await verifyLayout(page, width, 'workspace', ['开始优化', '复制']);
+    await verifyLayout(page, width, 'workspace', ['开始优化']);
     await original.fill('帮我整理一份项目周报，重点说下进度、遇到的问题和下周的工作，不要超过 500 字。');
     await original.press('Control+Enter');
     await page.getByText('本周有哪些具体进展和问题？').waitFor();
@@ -253,7 +253,7 @@ try {
     await verifyLayout(page, width, 'result', ['重新生成', '复制']);
     await button('复制').click();
     await button('已复制').waitFor();
-    await page.getByText('已复制优化正文。').waitFor();
+    assert.equal(await page.getByText('已复制优化正文。').count(),0);
     await verifyLayout(page, width, 'copied', ['重新生成', '已复制']);
     await original.fill('把本周项目进展、遗留问题和下周计划整理成周报，这次控制在 300 字以内。');
     await button('开始优化').click();
@@ -302,7 +302,14 @@ try {
     await page.goto(origin + '/?first');
     await button('配置 API Key').waitFor();
     await verifyLayout(page, width, 'first', ['配置 API Key', '开始优化']);
-    await page.getByLabel('发送与复制说明').focus();
+    assert.equal(await page.getByLabel('发送与复制说明').count(),0);
+    await button('简洁').hover();
+    await page.getByRole('tooltip').getByText(/纠错/).or(page.getByText(/纠错、去冗余/)).first().waitFor();
+    await page.mouse.move(1,1);
+    await button('增强').focus();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.getByRole('tooltip').count(),0);
+    await page.locator('.shortcut-link').focus();
     assert.ok(await page.getByText(/OpenAI 可能按其 API 数据政策保留部分内容/).isVisible());
     await button('配置 API Key').click();
     await page.getByLabel('API Key', { exact: true }).fill('synthetic-placeholder');

@@ -149,7 +149,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
       if (request !== requestVersion.current || editVersion.current !== displayedVersion) return;
       const success = outcome === 'copied';
       setCopied(success);
-      const status = success ? '已自动复制。' : '剪贴板已变化或无法确认，请手动复制。';
+      const status = success ? '' : '剪贴板已变化或无法确认，请手动复制。';
       setNotice(status + warning, success && !warning ? 'success' : 'warning', true);
     } catch (error) {
       if (request === requestVersion.current) setNotice(`结果已生成，${message(error)}。${warning}`, 'warning', true);
@@ -232,7 +232,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
       } else {
         setCopied(true);
         if (feedback.history_warning) setNotice(`已复制，但${feedback.history_warning}。`, 'warning', true);
-        else setNotice('已复制优化正文。', 'success', true);
+        else setNotice('');
       }
     } catch (error) {
       if (operation !== copyVersion.current) return;

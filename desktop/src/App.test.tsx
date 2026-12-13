@@ -56,7 +56,7 @@ it('工作台断流只撤销预览，点击重试仍使用原输入和实际模�
   fireEvent.change(await screen.findByLabelText('原始需求'), { target: { value: '保留原输入' } });
   fireEvent.click(screen.getByRole('button', { name: '开始优化' }));
   await screen.findByText('尚未完成的输出');
-  expect(screen.getByRole('button', { name: '复制' }).hasAttribute('disabled')).toBe(true);
+  expect(screen.queryByRole('button', { name:'复制' })).toBeNull();
   expect(calls.invoke.mock.calls.some(([cmd]) => cmd === 'auto_copy')).toBe(false);
   await act(async () => fail('模型响应中断，请重试'));
   expect(screen.queryByText('尚未完成的输出')).toBeNull();
@@ -440,12 +440,13 @@ describe('优化工作区', () => {
       return fallback(command);
     });
     render(<App />);
-    const clear = screen.getByRole('button', { name: '清空工作台' });
+    expect(screen.queryByRole('button', { name: '清空工作台' })).toBeNull();
     const input = screen.getByLabelText('原始需求') as HTMLTextAreaElement;
     const output = screen.getByLabelText('优化结果') as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: '原文' } });
     fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
     await screen.findByRole('button', { name: '已复制' });
+    const clear = screen.getByRole('button', { name: '清空工作台' });
     fireEvent.click(clear);
     expect(document.activeElement).toBe(screen.getByRole('button', { name: '取消' }));
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
@@ -458,7 +459,7 @@ describe('优化工作区', () => {
     expect(output.value).toBe('');
     expect(document.activeElement).toBe(input);
     expect(screen.queryByText('还有问题？')).toBeNull();
-    expect(screen.getByRole('button', { name: '撤销' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
     fireEvent.keyDown(output, { key: 'z', ctrlKey: true });
     expect(output.value).toBe('');
     expect(calls.invoke.mock.calls.some(([name]) => ['delete_history','copy_result'].includes(name))).toBe(false);
@@ -518,7 +519,7 @@ describe('优化工作区', () => {
     calls.invoke.mockImplementation((command: string) => command === 'list_history' ? Promise.resolve({ items: [], next_before: null }) :
       command === 'get_settings' ? Promise.resolve({ ...initial, keys: { ...initial.keys, OpenAI:false }, key_configured: false }) : Promise.resolve(null));
     render(<App />);
-    fireEvent.focus(screen.getByLabelText('发送与复制说明'));
+    fireEvent.focus(screen.getByRole('button', {name:/全局快捷键/}));
     const privacy = screen.getByText(/选区不可读时使用当前剪贴板/).textContent!;
     expect(privacy).toContain('内容可能过期');
     expect(privacy).toContain('可能立即发送到 OpenAI');
@@ -561,7 +562,7 @@ describe('优化工作区', () => {
     fireEvent.change(screen.getByLabelText('原始需求'), { target: { value: '需求' } });
     fireEvent.click(screen.getByRole('button', { name: /开始优化/ }));
     await waitFor(() => expect((screen.getByLabelText('优化结果') as HTMLTextAreaElement).value).toBe('第一版'));
-    expect(screen.getByText('来源：手动输入')).toBeTruthy();
+    expect(screen.queryByText('来源：手动输入')).toBeNull();
     expect(screen.getByText('由增强模式生成')).toBeTruthy();
     await waitFor(() => expect(screen.getByRole('button', { name: /重新生成/ }).hasAttribute('disabled')).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: /重新生成/ }));
@@ -1232,8 +1233,8 @@ describe('优化工作区', () => {
     fireEvent.click(screen.getByRole('button', { name: /重新生成/ }));
     await screen.findByDisplayValue('正文2');
     await act(async () => previous.resolve());
-    expect(screen.getByRole('status').textContent).toContain('已自动复制');
-    expect(screen.getByRole('status').textContent).not.toContain('旧');
+    expect(screen.queryByText(/已自动复制/)).toBeNull();
+    expect(screen.queryByText(/旧历史保存失败/)).toBeNull();
     expect(screen.getByRole('button', { name: '已复制' })).toBeTruthy();
   });
 
@@ -1298,7 +1299,7 @@ describe('优化工作区', () => {
     expect(screen.getByRole('button', { name: '复制' })).toBeTruthy();
     expect(screen.queryByText(/已自动复制/)).toBeNull();
     fireEvent.change(screen.getByLabelText('优化结果'), { target: { value: '    \n' } });
-    expect(screen.getByRole('button', { name: '复制' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name:'复制' }).hasAttribute('disabled')).toBe(true);
     expect(calls.invoke.mock.calls.some(([command]) => command === 'copy_result')).toBe(false);
   });
 

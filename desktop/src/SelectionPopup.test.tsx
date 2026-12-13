@@ -47,7 +47,7 @@ describe('划词浮窗', () => {
         await act(async () => { fireEvent.keyDown(button, {key:kind}); });
         fireEvent.keyUp(button, {key:kind});
       }
-      await waitFor(() => expect(ipc.invoke.mock.calls.filter(([c])=>c==='optimize_selection').at(-1)?.[1].input.activation).toBe(nonce));
+      await waitFor(() => expect(ipc.invoke.mock.calls.filter(([c])=>c==='optimize_selection').slice(-1)[0]?.[1].input.activation).toBe(nonce));
       if (name === '增强') await screen.findByLabelText('优化结果');
     }
     expect(nonce).toBe(3);
@@ -183,7 +183,7 @@ describe('划词浮窗', () => {
     fireEvent.change(result,{target:{value:'丙'}});
     click('简洁');
     await screen.findByText('简洁结果');
-    expect(await screen.findByText('简洁完成，已复制到剪贴板')).toBeTruthy();
+    expect(await screen.findByText('已复制')).toBeTruthy();
     expect(ipc.invoke).toHaveBeenCalledWith('optimize_selection', { onProgress: expect.anything(), input: {  id: 1, mode: 'concise', revision: 3, version:1, draft:'丙' } });
   });
 
@@ -240,7 +240,7 @@ describe('划词浮窗', () => {
     await screen.findByText('增强');
     click('增强');
     const result = await screen.findByLabelText('优化结果');
-    expect(await screen.findByText('增强完成，已复制到剪贴板')).toBeTruthy();
+    expect(await screen.findByText('已复制')).toBeTruthy();
     ipc.invoke.mockResolvedValueOnce({...response, copied:false,copy_warning:'复制失败',history_warning:'历史失败'});
     click('增强');
     expect((result as HTMLTextAreaElement).readOnly).toBe(true);

@@ -22,6 +22,7 @@ export function message(error: unknown): string {
 }
 
 
+export type SettingsPage = 'model' | 'popup' | 'shortcut' | 'privacy' | 'about';
 export type Section = 'workspace' | 'history' | 'settings';
 export type Tone = 'info' | 'success' | 'warning' | 'error';
 export type Feedback = { text: string; tone: Tone; copy?: boolean };
