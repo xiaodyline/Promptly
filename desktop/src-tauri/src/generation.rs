@@ -1,6 +1,35 @@
 use std::sync::Mutex;
 use tokio::sync::watch;
 
+/// 仅向发起窗口的本轮通道传正文，序号从零开始，不携带模型原始事件。
+#[derive(serde::Serialize)]
+pub(crate) struct Delta {
+    seq: u32,
+    text: String,
+}
+
+/// 每个请求独占发送端。关闭或取消后丢弃片段，绝不影响最终结果的独立校验。
+pub(crate) fn sender(
+    gate: &GenerationGate,
+    ticket: u64,
+    channel: tauri::ipc::Channel<Delta>,
+) -> impl FnMut(&str) + '_ {
+    let mut seq = 0;
+    let mut connected = true;
+    move |text| {
+        if !connected || !gate.is_current(ticket).unwrap_or(false) {
+            return;
+        }
+        connected = channel
+            .send(Delta {
+                seq,
+                text: text.into(),
+            })
+            .is_ok();
+        seq += 1;
+    }
+}
+
 /// 串行化请求版本与副作用提交；取消或新请求会使旧版本失效。
 pub struct GenerationGate {
     revision: Mutex<u64>,
@@ -72,6 +101,38 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         mpsc,
     };
+
+    #[test]
+    fn progress_is_local_to_its_ticket_even_when_another_window_cancels() {
+        use tauri::ipc::{Channel, InvokeResponseBody};
+        let (tx, rx) = mpsc::channel();
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(value) = body {
+                tx.send(serde_json::from_str::<serde_json::Value>(&value).unwrap())
+                    .unwrap();
+            }
+            Ok(())
+        });
+        let main = GenerationGate::default();
+        let popup = GenerationGate::default();
+        let mut emit = sender(&main, main.advance().unwrap(), channel);
+        emit("甲");
+        popup.advance().unwrap();
+        emit("乙");
+        main.advance().unwrap();
+        emit("迟到");
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                serde_json::json!({"seq":0,"text":"甲"}),
+                serde_json::json!({"seq":1,"text":"乙"})
+            ]
+        );
+        let broken = Channel::new(|_| Err(std::io::Error::other("通道关闭").into()));
+        let mut closed = sender(&main, main.advance().unwrap(), broken);
+        closed("中断");
+        closed("停止");
+    }
 
     #[tokio::test]
     async fn advancing_drops_an_inflight_request_and_allows_the_next_one() {

@@ -1,8 +1,11 @@
 /* 无边框透明窗口。预留阴影空间，卡片高度独立于视口，避免原生窗口与页面互相撑大。 */
 :root.popup-window { background: transparent; }
 .popup-window body { overflow-x: hidden; }
-.popup-frame { width: 100%; padding: 10px 12px 15px; }
+.popup-frame { width: 100%; padding: 10px 12px 15px; display: flex; flex-direction: column; }
 .selection-card {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   padding: 11px 14px 13px;
   border: 1px solid #dfe0ef;
   border-radius: 16px;
@@ -14,7 +17,7 @@
   display: flex;
   align-items: center;
 }
-.popup-header { gap: 2px; margin-bottom: 10px; user-select: none; }
+.popup-header { gap: 2px; margin-bottom: 10px; user-select: none; flex: none; }
 .popup-header strong { margin-left: 5px; font-size: 15px; font-weight: 700; letter-spacing: -.35px; }
 .popup-header button { width: 27px; height: 27px; color: var(--muted); border-radius: 7px; }
 .popup-header button[aria-pressed="true"], .popup-header button:hover, .popup-retry:hover:not(:disabled) {
@@ -48,7 +51,7 @@
   font-size: 12px;
 }
 .popup-result .questions p { margin-top: 1px; }
-.popup-footer { gap: 8px; padding-top: 12px; }
+.popup-footer { gap: 8px; padding-top: 12px; flex: none; }
 .popup-result ~ .popup-footer { margin-top: 12px; border-top: 1px solid var(--rule); }
 .popup-pending { margin-right: auto; color: var(--accent); gap: 7px; font-size: 13px; }
 .popup-footer button { min-height: 33px; padding: 6px 12px; gap: 5px; border-radius: 8px; }
@@ -71,6 +74,17 @@
 .compact-actions .primary { color:white; }
 .compact-actions button:not(.primary):hover { background:var(--lavender); color:var(--accent); }
 .popup-header strong { margin-right:auto; }
+.popup-header .retry-stream { width: auto; padding: 4px 9px; color: var(--accent); }
+.popup-result { position: relative; min-height: 0; overflow: auto; }
+.popup-result:empty { height: 75px; }
+.popup-result .stream-preview { font-size: 15px; line-height: 1.65; padding: 0 2px; min-height: 75px; max-height: 260px; }
+/* 旧稿仍保留在同一编辑节点里，断流和取消不会重建撤销栈。 */
+.popup-draft { transition: opacity 100ms ease; }
+.streaming .popup-draft { opacity: 0; pointer-events: none; overflow: hidden; }
+.streaming:not(.settling) .popup-draft { position: absolute; inset: 0; }
+.streaming.settling .popup-draft { transition: none; }
+.streaming.settling .stream-preview { position: absolute; inset: 0; min-height: 0; }
+.selection-card .toasts { flex-shrink: 0; }
 .selection-card .toasts { position:static; transform:none; max-width:100%; width:auto; margin-top:8px; max-height:140px; overflow:auto; pointer-events:auto; }
 .compact .toasts { width:235px; }
 .selection-card .toast { font-size:13px; padding:6px 10px; box-shadow:none; }

@@ -1,4 +1,5 @@
 import { Help } from './Feedback';
+import { StreamPreview } from './Streaming';
 import { useRef, type KeyboardEvent } from 'react';
 import { Icon } from './Icon';
 import type { Ask } from './ConfirmDialog';
@@ -80,6 +81,8 @@ export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
     generating: autoCopying ? '已生成' : '正在优化…',
   }[state.phase];
   const canCancel = state.phase === 'generating' && !autoCopying;
+  const { stream } = state;
+  const separate = !!result && !stream.finishing;
 
   return <>
     <div className="workspace-toolbar">
@@ -113,7 +116,7 @@ export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
           <div className="inline-actions">
             {canCancel && <button className="secondary cancel" onClick={state.cancel}>取消</button>}
             <button className="primary generate" disabled={busy || !original.trim()} onClick={state.submit} title="Ctrl+Enter">
-              <Icon name={busy ? 'loader' : repeat ? 'refresh' : 'spark'} size={17} />{label}
+              <Icon name={busy && stream.loading ? 'loader' : repeat ? 'refresh' : 'spark'} size={17} />{label}
               {!busy && <span className="key-tip" aria-hidden>Ctrl <Icon name="enter" size={14} /></span>}
             </button>
           </div>
@@ -123,14 +126,18 @@ export function Workspace({ state, settings, shortcutError, ask, onSettings }: {
         <div className="card-title">
           <h2><Icon name="spark" />优化结果</h2>
           {resultMode && <span>由{modeLabel(resultMode)}模式生成</span>}
+          {state.retry && <button className="retry-stream" onClick={state.retry}>重试</button>}
+          {canCancel && result && <span aria-live="polite">{stream.waiting || (stream.text ? '正在生成新稿' : '')}</span>}
         </div>
         {stale && <div className="stale-note"><Icon name="info" size={16} />原文已修改，当前结果对应此前的原文。</div>}
-        <div className="editing-area">
-          <textarea aria-label="优化结果" value={result} readOnly={autoCopying}
+        <div className={'editing-area' + (stream.text && separate ? ' with-preview' : '')}>
+          <textarea aria-label="优化结果" value={result} readOnly={autoCopying || (!!stream.text && !result)}
+            onFocus={stream.skip}
             onChange={(event) => state.editResult(event.target.value)} onKeyDown={handleResultKey} />
-          {!result && <div className="result-placeholder" aria-hidden>
-            {busy ? <Icon name="loader" size={32} /> : <img src="/result-empty.svg" alt="" />}
-            <strong>{busy ? label : '优化结果将在这里显示'}</strong>
+          {stream.text && <StreamPreview {...stream} />}
+          {!result && !stream.text && <div className="result-placeholder" aria-live="polite">
+            {busy ? stream.loading && <Icon name="loader" size={32} /> : <img src="/result-empty.svg" alt="" />}
+            <strong>{busy ? stream.waiting || label : '优化结果将在这里显示'}</strong>
             {canCancel && <span>可随时取消本次请求</span>}
 
           </div>}

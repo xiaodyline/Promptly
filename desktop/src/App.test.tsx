@@ -9,7 +9,7 @@ if (typeof HTMLDialogElement.prototype.showModal !== 'function') {
 }
 
 const calls = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke: calls.invoke }));
+vi.mock('@tauri-apps/api/core', () => ({ Channel: class { constructor(public onmessage: (value: unknown) => void) {} }, invoke: calls.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: calls.listen }));
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
@@ -39,6 +39,35 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
+
+it('工作台断流只撤销预览，点击重试仍使用原输入和实际模式', async () => {
+  const fallback = calls.invoke.getMockImplementation()!;
+  let attempts = 0;
+  let fail!: (message: string) => void;
+  calls.invoke.mockImplementation((cmd, args) => {
+    if (cmd !== 'optimize') return fallback(cmd, args);
+    if (++attempts === 1) {
+      args.onProgress.onmessage({ seq: 0, text: '尚未完成的输出' });
+      return new Promise((_resolve, reject) => { fail = reject; });
+    }
+    return Promise.resolve(result('已核验正文'));
+  });
+  render(<App />);
+  fireEvent.change(await screen.findByLabelText('原始需求'), { target: { value: '保留原输入' } });
+  fireEvent.click(screen.getByRole('button', { name: '开始优化' }));
+  await screen.findByText('尚未完成的输出');
+  expect(screen.getByRole('button', { name: '复制' }).hasAttribute('disabled')).toBe(true);
+  expect(calls.invoke.mock.calls.some(([cmd]) => cmd === 'auto_copy')).toBe(false);
+  await act(async () => fail('模型响应中断，请重试'));
+  expect(screen.queryByText('尚未完成的输出')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '简洁' }));
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  await screen.findByDisplayValue('已核验正文');
+  expect(calls.invoke).toHaveBeenCalledWith('optimize', expect.objectContaining({
+    original: '保留原输入', mode: 'enhance', retry: true,
+  }));
+  expect(attempts).toBe(2);
+});
 
 describe('设置和凭据状态', () => {
   it('联动下拉、密钥隔离与帮助键盘关闭', async () => {
@@ -254,7 +283,7 @@ describe('本地历史查询', () => {
     fireEvent.click(await screen.findByRole('button', { name: /重新生成/ }));
     await screen.findByText('由增强模式生成');
     expect(calls.invoke.mock.calls.filter(([cmd]) => cmd === 'optimize')).toEqual([
-      ['optimize', { ticket: 1, original: '原文31', mode: 'enhance' }],
+      ['optimize', { onProgress: expect.anything(),  ticket: 1, original: '原文31', mode: 'enhance' }],
     ]);
     expect(old.items[0]).toEqual(item(31));
   });
@@ -396,7 +425,7 @@ describe('优化工作区', () => {
     expect(calls.invoke.mock.calls.some(([command]) => command === 'begin_operation')).toBe(false);
     fireEvent.keyDown(input, chord);
     fireEvent.keyDown(input, chord);
-    await waitFor(() => expect(calls.invoke).toHaveBeenCalledWith('optimize', { ticket: 1, original: '需要保留的输入', mode: 'enhance' }));
+    await waitFor(() => expect(calls.invoke).toHaveBeenCalledWith('optimize', { onProgress: expect.anything(),  ticket: 1, original: '需要保留的输入', mode: 'enhance' }));
     expect(calls.invoke.mock.calls.filter(([command]) => command === 'begin_operation')).toHaveLength(1);
     expect(screen.getByRole('button', { name: '清空工作台' }).hasAttribute('disabled')).toBe(true);
     await act(async () => pending.resolve(result('已完成')));

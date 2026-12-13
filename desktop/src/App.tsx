@@ -47,6 +47,7 @@ export default function App() {
     () => navigate('workspace'),
     () => { dismiss(); config.setKeyInput(''); },
     () => setHistoryRevision((current) => current + 1),
+    config.saved?.provider,
   );
   // 切换页面时保留在途删除，避免新页面在后端提交前取到旧记录。
   const history = useHistory(section === 'history', historyRevision, workspace.detachHistory);

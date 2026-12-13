@@ -1,0 +1,131 @@
+import { Channel } from '@tauri-apps/api/core';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import './styles/streaming.css';
+
+export type Delta = { seq: number; text: string };
+
+/** 仅传输中断、超时和未完成允许直接重试，配置问题需用户先修正。 */
+export function canRetry(error: unknown) {
+  return typeof error === 'string' && /响应中断|请求超时|响应未完成|网络请求失败/.test(error);
+}
+type Display = { text: string; waiting: string; finishing: boolean; loading: boolean };
+const empty: Display = { text: '', waiting: '', finishing: false, loading: false };
+const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
+
+/** 每轮独占缓冲和时钟。完整正文通过原命令交付，显示进度永远不决定是否可复制。 */
+export function playback(paint: (view: Display) => void, reduced: boolean) {
+  let active = true, ended = false, next = 0, displayed = '', pending = '';
+  let tick: number | undefined;
+  let deadline = 0;
+  const timers = new Set<number>();
+  function later(fn: () => void, ms: number) {
+    const id = window.setTimeout(() => {
+      timers.delete(id);
+      if (active) fn();
+    }, ms);
+    timers.add(id);
+    return id;
+  }
+
+  function dispose() {
+    active = false;
+    for (const timer of timers) window.clearTimeout(timer);
+    timers.clear();
+  }
+  function stop() {
+    if (!active) return;
+    dispose();
+    paint(empty);
+  }
+  // 短请求直接反馈按钮状态，避免加载动画一闪而过。
+  for (const [ms, waiting] of [[300, '正在生成…'], [3000, '正在处理中…'], [8000, '响应较慢，请稍候']] as const) {
+    later(() => {
+      if (!ended && !displayed && !pending) paint({ ...empty, waiting, loading: true });
+    }, ms);
+  }
+
+  function draw() {
+    tick = undefined;
+    if (!pending) { if (ended) stop(); return; }
+    if (ended && performance.now() >= deadline) { stop(); return; }
+    // 只切分积压的后缀，按字素分段，避免切断 emoji。突发长文按比例追赶，末尾不逐字播放。
+    const units = reduced ? [] : Array.from(segmenter.segment(pending), part => part.segment);
+    const long = displayed.length + pending.length > 200;
+    const count = units.length <= 20 ? units.length : Math.max(10, Math.ceil(units.length / (long ? 3 : 4)));
+    const part = reduced ? pending : units.slice(0, count).join('');
+    pending = pending.slice(part.length);
+    displayed += part;
+    if (ended && !pending && (reduced || displayed.length > part.length)) { stop(); return; }
+    paint({ ...empty, text: displayed, finishing: ended });
+    if (!reduced) tick = later(draw, ended && !pending ? 120 : 32);
+  }
+
+  function receive(delta: Delta) {
+    if (!active || ended || delta.seq !== next || !delta.text) return;
+    next++;
+    pending += delta.text;
+    if (tick === undefined) draw();
+  }
+  return {
+    channel: () => new Channel<Delta>(receive),
+    receive,
+    finish(text: string) {
+      if (!active || ended) return;
+      ended = true;
+      if (reduced || !text.startsWith(displayed) || displayed === text) { stop(); return; }
+      // 若末帧先于排队的 IPC 片段抵达，改用校验过的全文，仅补齐尚未展示的后缀。
+      deadline = performance.now() + 150;
+      pending = text.slice(displayed.length);
+      if (tick !== undefined) window.clearTimeout(tick);
+      later(stop, 150);
+      draw();
+    },
+    skip() { if (ended) stop(); },
+    dispose,
+  };
+}
+
+/** 两个窗口共享展示规则，各自保持当前请求和取消状态。 */
+export function useStreaming() {
+  const [view, paint] = useState<Display>(empty);
+  const current = useRef<ReturnType<typeof playback> | null>(null);
+  useEffect(() => () => current.current?.dispose(), []);
+  function reset() {
+    current.current?.dispose();
+    current.current = null;
+    paint(empty);
+  }
+  function begin() {
+    reset();
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    current.current = playback(paint, reduced);
+    return current.current;
+  }
+  return { ...view, begin, reset, skip: () => current.current?.skip() };
+}
+
+/** 只读预览没有表单值。用户向上阅读时保持其位置，回到底部才继续跟随。 */
+export function StreamPreview({ text, finishing, skip }: Pick<Display, 'text' | 'finishing'> & { skip: () => void }) {
+  const panel = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    if (panel.current && follow.current) panel.current.scrollTop = panel.current.scrollHeight;
+  }, [text]);
+  return <div ref={panel} className={'stream-preview' + (finishing ? ' finishing' : '')}
+    aria-label="正文预览" aria-live="off" role="region" tabIndex={0} draggable={false}
+    onScroll={({ currentTarget: element }) => {
+      follow.current = element.scrollHeight - element.clientHeight - element.scrollTop <= 3;
+    }}
+    onCopy={event => event.preventDefault()} onDragStart={event => event.preventDefault()}
+    onContextMenu={event => event.preventDefault()} onPointerDown={event => {
+      if (!finishing) return;
+      // 点击已完成的收尾层直接进入编辑，不要求用户再点一次。
+      const editor = event.currentTarget.parentElement?.querySelector('textarea');
+      skip();
+      if (editor) { event.preventDefault(); editor.focus(); }
+    }}
+    onKeyDown={event => {
+      if ((event.ctrlKey || event.metaKey) && ['a', 'c', 'x'].includes(event.key.toLowerCase())) event.preventDefault();
+      if (finishing) skip();
+    }}>{text}</div>;
+}

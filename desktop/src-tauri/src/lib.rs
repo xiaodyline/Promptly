@@ -110,11 +110,33 @@ struct CaptureDelivery {
 
 #[derive(Default)]
 struct PendingCapture {
+    failed: Option<RetryIdentity>,
     delivery: Option<Result<CaptureDelivery, String>>,
     editor: Option<EditorRevision>,
     capture_editor: Option<EditorRevision>,
     editor_session_counter: u64,
     history_permit: Option<HistoryPermit>,
+}
+
+/// 只保留上一轮失败输入的摘要以校验重试，不按内容复用结果。
+#[derive(PartialEq)]
+struct RetryIdentity {
+    ticket: u64,
+    provider: Provider,
+    mode: String,
+    digest: [u8; 32],
+}
+
+impl RetryIdentity {
+    fn new(ticket: u64, provider: Provider, original: &str, mode: &str) -> Self {
+        use sha2::{Digest, Sha256};
+        Self {
+            ticket,
+            provider,
+            mode: mode.into(),
+            digest: Sha256::digest(original.as_bytes()).into(),
+        }
+    }
 }
 
 /// 在同一锁内管理采集版本和待交付结果，避免被新操作取代的采集重新出现。
@@ -126,6 +148,24 @@ struct RequestCoordinator {
 }
 
 impl RequestCoordinator {
+    /// 重试只能消费紧邻的失败轮次。切换提供商或编辑后必须重新明确提交。
+    fn check_retry(&self, current: &RetryIdentity, retry: bool) -> Result<(), String> {
+        let mut pending = self.pending.lock().map_err(|_| "请求状态不可用")?;
+        if !self.revision.is_current(current.ticket)? {
+            return Err("请求已取消或被新请求取代".into());
+        }
+        let previous = pending.failed.take();
+        if retry
+            && !previous.is_some_and(|mut failed| {
+                failed.ticket = failed.ticket.wrapping_add(1);
+                failed == *current
+            })
+        {
+            return Err("输入或服务已更改，请重新生成".into());
+        }
+        Ok(())
+    }
+
     /// 取消操作只递增版本并撤销许可，不依赖存储可用性。
     fn advance(&self) -> Result<(u64, u64), String> {
         self.advance_with(None)
@@ -254,6 +294,29 @@ mod request_tests {
         assert_eq!(delivered.captured.text, "新内容");
         requests.advance().unwrap();
         assert!(!requests.revision.is_current(delivered.ticket).unwrap());
+    }
+
+    #[test]
+    fn explicit_retry_cannot_change_provider_mode_input_or_generation() {
+        for (provider, text, mode, skip, valid) in [
+            (Provider::OpenAI, "甲", "concise", false, true),
+            (Provider::DeepSeek, "甲", "concise", false, false),
+            (Provider::OpenAI, "乙", "concise", false, false),
+            (Provider::OpenAI, "甲", "enhance", false, false),
+            (Provider::OpenAI, "甲", "concise", true, false),
+        ] {
+            let requests = RequestCoordinator::default();
+            let (first, _) = requests.advance().unwrap();
+            requests.pending.lock().unwrap().failed =
+                Some(RetryIdentity::new(first, Provider::OpenAI, "甲", "concise"));
+            if skip {
+                requests.advance().unwrap();
+            }
+            let (next, _) = requests.advance().unwrap();
+            let input = RetryIdentity::new(next, provider, text, mode);
+            assert_eq!(requests.check_retry(&input, true).is_ok(), valid);
+            assert!(requests.check_retry(&input, true).is_err());
+        }
     }
 
     #[test]
@@ -848,7 +911,7 @@ mod ipc_tests {
             invoke(
                 &window,
                 "optimize",
-                json!({"ticket":ticket,"original":"合成原文","mode":"enhance"}),
+                json!({"ticket":ticket,"original":"合成原文","mode":"enhance","onProgress":"__CHANNEL__:7"}),
                 local
             )
             .is_err()
@@ -908,7 +971,7 @@ mod ipc_tests {
         );
         // 使用有效票据验证缺少 Key 或模型时在发送网络请求前失败。
         let (valid_ticket, _) = app.state::<AppState>().requests.advance().unwrap();
-        let arguments = json!({"ticket":valid_ticket,"original":"合成原文","mode":"enhance"});
+        let arguments = json!({"ticket":valid_ticket,"original":"合成原文","mode":"enhance","onProgress":"__CHANNEL__:8"});
         let error = invoke(&window, "optimize", arguments.clone(), local).unwrap_err();
         assert!(error.to_string().contains("请先配置 OpenAI API Key"));
         invoke(&window, "save_key", json!({"key":secret}), local).unwrap();
@@ -1190,6 +1253,8 @@ async fn optimize(
     ticket: u64,
     original: String,
     mode: String,
+    on_progress: tauri::ipc::Channel<generation::Delta>,
+    retry: Option<bool>,
 ) -> Result<Delivered, String> {
     let pending = request_generation(
         &state,
@@ -1198,6 +1263,8 @@ async fn optimize(
         original,
         mode,
         state.store.settings()?,
+        retry.unwrap_or(false),
+        generation::sender(&state.requests.revision, ticket, on_progress),
     )
     .await?;
     state
@@ -1252,10 +1319,14 @@ async fn request_generation(
     original: String,
     mode: String,
     settings: Settings,
+    retry: bool,
+    progress: impl FnMut(&str),
 ) -> Result<PendingGeneration, String> {
     // 请求排队期间若已被取消，就不再读取凭据或向服务端发送文本。
     let permit = requests.history_permit(ticket)?;
     let provider = settings.provider;
+    let identity = RetryIdentity::new(ticket, provider, &original, &mode);
+    requests.check_retry(&identity, retry)?;
     let key = state
         .credential(provider)
         .read()?
@@ -1268,9 +1339,16 @@ async fn request_generation(
             if std::env::var_os("PROMPTLY_PRIVATE_APP_DESKTOP").is_some() {
                 return private_app_test::synthetic_result(&settings.model, &original, &mode);
             }
-            model::configured_stream(&key, &settings, &original, &mode, |_| {}).await
+            model::configured_stream(&key, &settings, &original, &mode, progress).await
         })
-        .await?;
+        .await
+        .inspect_err(|_| {
+            if let Ok(mut pending) = requests.pending.lock()
+                && requests.revision.is_current(ticket).unwrap_or(false)
+            {
+                pending.failed = Some(identity);
+            }
+        })?;
     Ok(PendingGeneration {
         permit,
         original,

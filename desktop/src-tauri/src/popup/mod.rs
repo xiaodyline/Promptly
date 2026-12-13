@@ -312,15 +312,20 @@ pub(super) fn popup_opacity(
 /// 仅返回界面元数据，原文留在 Rust 会话中。
 #[tauri::command]
 pub(super) fn selection_snapshot(
+    window: WebviewWindow,
     popup: State<'_, Popup>,
     state: State<'_, AppState>,
 ) -> Result<Option<serde_json::Value>, String> {
     let opacity = state.store.settings()?.opacity;
-    let session = popup.lock()?;
-    Ok(session.selection.as_ref().map(|selection| {
+    let snapshot = popup
+        .lock()?
+        .selection
+        .as_ref()
+        .map(|s| (s.id, s.pinned, s.revision, s.anchor));
+    Ok(snapshot.map(|(id, pinned, revision, anchor)| {
         serde_json::json!({
-            "id":selection.id, "pinned":selection.pinned,
-            "revision":selection.revision, "opacity":opacity
+            "id":id, "pinned":pinned, "revision":revision, "opacity":opacity,
+            "maxHeight":placement::max_height(&window,anchor)
         })
     }))
 }
@@ -464,6 +469,8 @@ pub(super) async fn optimize_selection(
     revision: u64,
     version: Option<u64>,
     draft: Option<String>,
+    on_progress: tauri::ipc::Channel<crate::generation::Delta>,
+    retry: Option<bool>,
 ) -> Result<PopupResult, String> {
     let (ticket, original) = {
         let mut session = popup.lock()?;
@@ -478,8 +485,17 @@ pub(super) async fn optimize_selection(
     let baseline = tauri::async_runtime::spawn_blocking(move || Baseline::capture(testing))
         .await
         .map_err(|_| "无法检查剪贴板")?;
-    let pending =
-        request_generation(&state, &popup.requests, ticket, original, mode, settings).await?;
+    let pending = request_generation(
+        &state,
+        &popup.requests,
+        ticket,
+        original,
+        mode,
+        settings,
+        retry.unwrap_or(false),
+        crate::generation::sender(&popup.requests.revision, ticket, on_progress),
+    )
+    .await?;
     let handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let popup = handle.state::<Popup>();

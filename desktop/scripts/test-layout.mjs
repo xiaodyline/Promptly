@@ -46,11 +46,18 @@ function mockDesktop() {
         case 'plugin:event|listen': case 'register_editor': return 1;
         case 'plugin:event|unlisten': case 'note_editor_edit': case 'take_capture': case 'cancel_operation': return null;
         case 'set_popup_enabled': return args.enabled;
-        case 'selection_snapshot': return { id: 7, text: longPopup ? sample.original.repeat(50) : sample.original, pinned: false, revision: 0 };
+        case 'selection_snapshot': return { id: 7, maxHeight: longPopup ? 305 : 400, pinned: false, revision: 0 };
         case 'popup_opacity': return;
         case 'fit_selection': window.popupWidth=args.width; window.popupHeight = args.height; return;
         case 'selection_action': return;
         case 'optimize_selection':
+          if (location.search === '?popup-stream') {
+            const text = '合成正文段落。'.repeat(90);
+            // 一整个网络包到达后也必须分帧呈现，不能先显示完整编辑稿再倒退。
+            args.onProgress.onmessage({seq:0, text});
+            window.delivered = performance.now();
+            return { copied:true, optimized_text:text, questions:[], history_id:null, history_warning:null };
+          }
           return { copied:true, optimized_text: longPopup ? '长结果'.repeat(300) : sample.result,
             questions: longPopup ? ['X'.repeat(600), '问题'.repeat(300)] : sample.questions,
             history_id: null, history_warning: null };
@@ -133,12 +140,14 @@ async function createPage(browser, width, height) {
 
 /** 用前端实际提交给 Windows 的高度复现原生窗口，避免大视口掩盖裁切或按钮遮挡。 */
 async function popupLayout(page, stage, controls) {
+  // 收尾动画在真实浏览器中继续执行。静态布局验收测量最终稿，单独的回放测试检查中间帧。
+  await page.locator('.stream-preview').waitFor({state:'detached'});
   await page.waitForFunction(() => {
     const frame = document.querySelector('.popup-frame');
     return frame && window.popupHeight === Math.ceil(frame.getBoundingClientRect().height);
   });
   const height = await page.evaluate(() => window.popupHeight);
-  assert.ok(height <= 600, '浮窗不应超过最高限制 ' + height);
+  assert.ok(height <= (stage==='popup-long' ? 305 : 400), '浮窗不应超过工作区上限 ' + height);
   const { width } = page.viewportSize();
   await page.setViewportSize({ width, height });
   await verifyLayout(page, width, stage, ['关闭浮窗', ...controls]);
@@ -147,6 +156,37 @@ async function popupLayout(page, stage, controls) {
 
 const browser = await chromium.launch({ channel: process.env.PROMPTLY_TEST_BROWSER || 'msedge', headless: true });
 try {
+  {
+    const {page,errors}=await createPage(browser,400,400);
+    await page.goto(origin+'/?popup-stream');
+    await page.getByRole('button',{name:'简洁',exact:true}).waitFor();
+    const frames=await page.evaluate(async()=>{
+      const frames=[];
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      document.querySelector('.quick').click();
+      for(let i=0;i<35;i++){
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        const preview=document.querySelector('.stream-preview');
+        const editor=document.querySelector('textarea');
+        if(!editor) continue;
+        const card=document.querySelector('.popup-frame').getBoundingClientRect();
+        frames.push({length:preview?.textContent.length??editor.value.length,
+          blocked:!!document.querySelector('.popup-copy')?.disabled,
+          elapsed:performance.now()-window.delivered, height:card.height, width:card.width,
+          selectable:preview && getComputedStyle(preview).userSelect!=='none'});
+        if(!preview) break;
+      }
+      return frames;
+    });
+    assert.ok(frames.length>=2 && frames[0].length<frames.at(-1).length, '长文必须有中间帧');
+    assert.ok(frames.every((f,i)=>!f.blocked && !f.selectable && f.height<=400 && f.width===400 && (!i||f.length>=frames[i-1].length)));
+    // 最后一帧在定时器截止后由浏览器调度，允许额外的绘制帧；逻辑上限由假时钟精确检查。
+    assert.ok(frames.at(-1).elapsed<230, '收尾未及时结束 '+JSON.stringify(frames));
+    assert.deepEqual(errors,[]);
+    await page.close();
+    console.log('突发长文逐帧预览和交付检查通过');
+  }
   for (const width of [400, 340]) {
     const { page, errors } = await createPage(browser, width, 188);
     const button = (name) => page.getByRole('button', { name, exact: true });

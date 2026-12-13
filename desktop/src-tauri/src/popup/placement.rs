@@ -15,17 +15,18 @@ struct Rect {
     height: i32,
 }
 
-/// 让卡片左侧靠近松手处。下方放不下时优先上翻，最后限制到当前屏幕的可用区内。
+/// 用最大展开高度决定方向，防止结果增长到一半时整窗翻到鼠标另一侧。
 fn bounds(anchor: Anchor, work: Rect, scale: f64, css_width: f64, css_height: f64) -> Rect {
     let px = |value: f64| (value * scale).ceil() as i32;
     let width = px(css_width.clamp(240.0, WIDTH)).min(work.width);
-    let height = px(css_height.clamp(48.0, 600.0)).min(work.height);
+    let limit = (work.height as f64 * 0.45).floor() as i32;
+    let height = px(css_height.max(48.0)).min(limit);
     let right = work.x + work.width - width;
     let bottom = work.y + work.height - height;
     let gap = px(5.0);
     let below = anchor.y + gap;
     let above = anchor.y - gap - height;
-    let y = if below <= bottom || (above < work.y && bottom - below >= above - work.y) {
+    let y = if below + limit <= work.y + work.height || anchor.y - gap - limit < work.y {
         below
     } else {
         above
@@ -36,6 +37,16 @@ fn bounds(anchor: Anchor, work: Rect, scale: f64, css_width: f64, css_height: f6
         width,
         height,
     }
+}
+
+/// 原生工作区包含任务栏避让，向下取整为 CSS 像素，避免页面比可见窗口多出一行。
+pub(super) fn max_height(window: &WebviewWindow, anchor: Anchor) -> Option<f64> {
+    let monitor = window
+        .monitor_from_point(anchor.x.into(), anchor.y.into())
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())?;
+    Some((monitor.work_area().size.height as f64 * 0.45 / monitor.scale_factor()).floor())
 }
 
 /// 直接使用不激活的窗口定位，避免 Windows 把键盘焦点和选区移到新弹出的 WebView。
@@ -116,9 +127,18 @@ mod tests {
         assert!(bottom.y + bottom.height < 937);
         for (x, y) in [(-1900, -110), (-200, 1000), (-950, 430)] {
             let rect = bounds(point(x, y), work, 2.0, WIDTH, 800.0);
-            assert_eq!(rect.height, work.height);
+            assert_eq!(rect.height, 468);
             assert!(rect.x >= work.x && rect.x + rect.width <= 0);
             assert!(rect.y >= work.y && rect.y + rect.height <= 940);
+        }
+        for scale in [1.0, 1.5, 2.0] {
+            let anchor = point(-520, 600);
+            let initial = bounds(anchor, work, scale, WIDTH, 70.0);
+            let expanded = bounds(anchor, work, scale, WIDTH, 900.0);
+            assert_eq!(initial.y + initial.height, expanded.y + expanded.height);
+            assert_eq!(initial.width, expanded.width);
+            assert_eq!(expanded.height, 468);
+            assert!(initial.y < anchor.y);
         }
     }
 }

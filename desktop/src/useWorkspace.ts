@@ -2,9 +2,17 @@ import { invoke } from '@tauri-apps/api/core';
 import { useRef, useState } from 'react';
 import { message, type Candidate, type Captured, type Feedback, type HistoryItem, type Mode, type ResultMode, type OperationStart, type Result, type Tone } from './domain';
 import { useEditorBridge } from './useEditorBridge';
+import { useStreaming, canRetry } from './Streaming';
+import type { Provider } from './domain';
 
 /** 在页面间保留本次编辑，分别跟踪已显示的结果和下一次请求使用的原文、模式。 */
-export function useWorkspace(onReveal: () => void, onHide: () => void, onHistoryChange: () => void) {
+export function useWorkspace(onReveal: () => void, onHide: () => void, onHistoryChange: () => void, provider?: Provider) {
+  const stream = useStreaming();
+  const [failed, setFailed] = useState<{ input: string; mode: Mode; provider?: Provider } | null>(null);
+  function clearPreview() {
+    stream.reset();
+    setFailed(null);
+  }
   const [original, setOriginal] = useState('');
   const [source, setSource] = useState('手动输入');
   const [result, setResult] = useState('');
@@ -31,8 +39,9 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
     editVersion, originalEditVersion, editorSession, markOriginalEdit, markResultEdit,
   } = useEditorBridge({
     onCapture: (captured, edit) => { void optimize(captured.text, mode, captured, edit); },
-    onInterrupt: () => { invalidateCopy(); setPhase('idle'); setAutoCopying(false); },
+    onInterrupt: () => { clearPreview(); invalidateCopy(); setPhase('idle'); setAutoCopying(false); },
     onHide: () => {
+      clearPreview();
       onHide();
       if (busy) {
         setPhase('idle');
@@ -58,6 +67,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
 
   // 改动原文时保留另一栏的编辑和归属，仅撤掉本次复制的成功标识。
   function editOriginal(next: string) {
+    clearPreview();
     markOriginalEdit();
     setOriginal(next);
     setSource('手动输入');
@@ -69,9 +79,12 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
   async function optimize(
     input: string, chosen: Mode, capture: Captured | null = null,
     captureOriginalEdit = originalEditVersion.current,
+    retry = false,
   ) {
     if (!input.trim()) { setNotice('请先输入需要优化的文字'); return; }
     const request = ++requestVersion.current;
+    setFailed(null);
+    const preview = stream.begin();
     pendingBegin.current = request; activeTicket.current = null;
     const baselineResult = capture?.editor_baseline?.session === editorSession.current ? capture?.editor_baseline?.result_revision : undefined;
     // 快捷键从采集开始计算编辑版本；基准未知时保守保留已有结果。
@@ -95,21 +108,32 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
         setOriginal(snapshot);
         setSource(capture.source); onReveal();
       }
-      const value = await invoke<Result>('optimize', { ticket: start.ticket, original: snapshot, mode: chosen });
+      const value = await invoke<Result>('optimize', {
+        ticket: start.ticket, original: snapshot, mode: chosen, onProgress: preview.channel(), ...(retry && { retry }),
+      });
       if (value.history_id != null) onHistoryChange();
       if (request !== requestVersion.current) return;
       if (edit !== editVersion.current) {
+        stream.reset();
         setCandidate({ result: value, mode: chosen, original: snapshot });
         // 候选本身提供选择和提示，避免重复横幅把选择按钮推到可见区域之外。
         setNotice('');
       } else {
+        preview.finish(value.optimized_text);
         applyResult(value, chosen, snapshot);
         await autoCopy(start, value, request);
       }
     } catch (error) {
-      if (request === requestVersion.current) setNotice(message(error), 'error');
+      if (request === requestVersion.current) {
+        stream.reset();
+        if (canRetry(error)) setFailed({ input: snapshot, mode: chosen, provider });
+        setNotice(message(error), 'error');
+      }
     } finally {
-      if (request === requestVersion.current) { pendingBegin.current = null; activeTicket.current = null; setPhase('idle'); }
+      if (request === requestVersion.current) {
+        if (activeTicket.current === null) stream.reset();
+        pendingBegin.current = null; activeTicket.current = null; setPhase('idle');
+      }
     }
   }
 
@@ -147,6 +171,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
 
   /** 编辑、撤销、重做都让复制成功提示失效，保留无关的请求错误。 */
   function replaceEditedText(next: string) {
+    stream.skip();
     resultRef.current = next;
     setResult(next);
     setCopied(false);
@@ -181,6 +206,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
   }
 
   async function cancel() {
+    clearPreview();
     invalidateCopy();
     const version = ++requestVersion.current;
     activeTicket.current = null; pendingBegin.current = null;
@@ -191,6 +217,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
   }
 
   async function copy() {
+    stream.skip();
     if (!result.trim() || copying || autoCopying) return;
     const operation = ++copyVersion.current;
     const version = editVersion.current;
@@ -218,6 +245,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
 
   // 切换记录会替换整个工作区，先使旧请求失效，再允许发起新的请求。
   async function openHistory(item: HistoryItem) {
+    clearPreview();
     invalidateCopy();
     const version = ++requestVersion.current;
     activeTicket.current = null; pendingBegin.current = null;
@@ -255,6 +283,7 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
   /** 用户确认后只重置当前工作台。两个编辑版本同时前进，旧采集和撤销不能带回正文。 */
   function reset() {
     if (busy || copying) return;
+    clearPreview();
     requestVersion.current++;
     invalidateCopy();
     resetResultHistory();
@@ -278,10 +307,17 @@ export function useWorkspace(onReveal: () => void, onHide: () => void, onHistory
     return optimize(original, mode);
   }
 
+  // 显式重试不重新采集剪贴板，也不将已编辑的候选或另一服务的草稿作为输入。
+  const retry = failed && failed.provider === provider && failed.input === original ? () => {
+    if (!busy && pendingBegin.current === null && activeTicket.current === null) {
+      void optimize(failed.input, failed.mode, null, originalEditVersion.current, true);
+    }
+  } : null;
+
   const stale = resultOriginal !== null && resultOriginal !== original;
   const canReset = !busy && !copying && !!(original || result || resultMode || candidate || undoAvailable || redoAvailable);
   return {
-    original, source, result, stale, questions, mode, resultMode, candidate,
+    original, source, result, stale, questions, mode, resultMode, candidate, stream, retry,
     undoAvailable, redoAvailable, busy, phase, copying, autoCopying, copied, feedback, setNotice,
     editOriginal, editResult, moveResultHistory, chooseCandidate, openHistory,
     setMode, cancel, copy, submit, canReset, reset, detachHistory,

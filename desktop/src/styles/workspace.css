@@ -40,7 +40,7 @@
 .original-card h2 .icon { color: #5b6480; }
 .stale-note { border-radius: 0; padding: 8px var(--panel-pad); font-size: 12px; }
 .editing-area { display: flex; position: relative; flex: 1 1 0; min-height: 115px; }
-.editing-area textarea {
+.editing-area textarea, .editing-area .stream-preview {
   width: 100%;
   height: 100%;
   min-height: 115px;
@@ -57,6 +57,13 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+.editing-area .stream-preview { background: white; color: #2c3046; min-height: 0; }
+.editing-area:has(.stream-preview):not(.with-preview) textarea { opacity: 0; }
+.editing-area.with-preview textarea { height: 50%; min-height: 0; }
+.editing-area.with-preview .stream-preview {
+  top: 50%; height: 50%; background: #f8f7ff; border-top: 1px solid var(--rule);
+}
+.retry-stream { color: var(--accent); background: var(--lavender); padding: 5px 10px; border-radius: 7px; }
 /* 使用整张编辑卡的聚焦描边，保留强制色模式下的原生焦点。 */
 @media (forced-colors: none) {
   .editing-area textarea:focus { outline: none; }
@@ -140,7 +147,7 @@
   .workspace-toolbar { gap: 10px; }
   .segmented button { min-height: 29px; padding: 4px 12px; }
   .reset-button { font-size: 12px; }
-  .editing-area textarea { padding-block: 13px; font-size: 14px; }
+  .editing-area textarea, .editing-area .stream-preview { padding-block: 13px; font-size: 14px; }
   .result-placeholder img { width: 96px; margin-bottom: 4px; }
   .workspace-footer { gap: 7px; }
   .candidate { align-items: flex-start; padding-block: 11px; }
